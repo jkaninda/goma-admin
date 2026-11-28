@@ -28,6 +28,7 @@
             <span class="status-dot"></span>
             {{ config.enabled !== false ? 'Online' : 'Offline' }}
           </span>
+          <span v-if="maintenanceOn" class="badge badge-warning">Maintenance</span>
         </div>
         <div class="detail-header-actions">
           <button class="btn btn-secondary btn-sm" @click="handleEdit">Edit</button>
@@ -66,7 +67,17 @@
               <rect x="2" y="2" width="20" height="8" rx="2" stroke-width="1.5"/><rect x="2" y="14" width="20" height="8" rx="2" stroke-width="1.5"/><circle cx="6" cy="6" r="1" fill="currentColor"/><circle cx="6" cy="18" r="1" fill="currentColor"/>
             </svg>
             <span>{{ backendsList.length }} backend{{ backendsList.length !== 1 ? 's' : '' }}</span>
-            <span v-if="isWeighted" class="badge badge-sm badge-warning">Canary</span>
+            <span :class="['badge', 'badge-sm', routingBadge]">{{ routingLabel }}</span>
+          </div>
+        </template>
+        <template v-if="tls || hasMtls">
+          <div class="quick-stat-divider"></div>
+          <div class="quick-stat">
+            <svg width="14" height="14" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <rect x="5" y="11" width="14" height="10" rx="2" stroke-width="2"/><path stroke-width="2" d="M8 11V7a4 4 0 018 0v4"/>
+            </svg>
+            <span v-if="tls">{{ tls.certificate?.cert ? 'Custom certificate' : tlsProviderLabel }}</span>
+            <span v-if="hasMtls" class="badge badge-sm badge-info">mTLS</span>
           </div>
         </template>
       </div>
@@ -192,8 +203,7 @@
                 <rect x="2" y="2" width="20" height="8" rx="2" stroke-width="1.5"/><rect x="2" y="14" width="20" height="8" rx="2" stroke-width="1.5"/><circle cx="6" cy="6" r="1" fill="currentColor"/><circle cx="6" cy="18" r="1" fill="currentColor"/>
               </svg>
               <span>Backends</span>
-              <span v-if="isWeighted" class="badge badge-warning" style="font-size: 10px; padding: 1px 6px;">Canary</span>
-              <span v-else class="badge badge-info" style="font-size: 10px; padding: 1px 6px;">Round Robin</span>
+              <span :class="['badge', routingBadge]" style="font-size: 10px; padding: 1px 6px;">{{ routingLabel }}</span>
             </div>
             <div class="tf-backends-list">
               <div v-for="(b, i) in backendsList" :key="i" class="tf-node tf-node--backend">
@@ -203,11 +213,17 @@
                   </svg>
                   <span class="text-mono">{{ b.endpoint }}</span>
                 </div>
-                <div v-if="isWeighted" class="tf-backend-weight">
+                <div v-if="b.match.length" class="tf-backend-canary">
+                  <span class="badge badge-warning" style="font-size: 10px; padding: 1px 6px;">{{ b.exclusive ? 'exclusive' : 'pooled' }}</span>
+                  <span class="tf-backend-canary-rule" :title="b.match.map(matchText).join(' AND ')">
+                    {{ b.match.map(matchText).join(' AND ') }}
+                  </span>
+                </div>
+                <div v-else-if="isWeighted && b.share !== null" class="tf-backend-weight">
                   <div class="tf-backend-weight-track">
-                    <div class="tf-backend-weight-fill" :style="{ width: b.weight + '%' }"></div>
+                    <div class="tf-backend-weight-fill" :style="{ width: b.share + '%' }"></div>
                   </div>
-                  <span class="tf-backend-weight-label">{{ b.weight }}%</span>
+                  <span class="tf-backend-weight-label">{{ Math.round(b.share) }}%</span>
                 </div>
               </div>
             </div>
@@ -258,8 +274,7 @@
               <div v-else class="detail-row">
                 <dt>Routing</dt>
                 <dd>
-                  <span v-if="isWeighted" class="badge badge-warning">Canary</span>
-                  <span v-else class="badge badge-info">Round Robin</span>
+                  <span :class="['badge', routingBadge]">{{ routingLabel }}</span>
                 </dd>
               </div>
               <div class="detail-row">
@@ -284,9 +299,17 @@
                   <span v-else class="text-muted">All</span>
                 </dd>
               </div>
-              <div v-if="config.priority" class="detail-row">
+              <div v-if="config.priority !== undefined" class="detail-row">
                 <dt>Priority</dt>
                 <dd>{{ config.priority }}</dd>
+              </div>
+              <div class="detail-row">
+                <dt>Enabled</dt>
+                <dd>
+                  <span :class="['badge', config.enabled !== false ? 'badge-success' : 'badge-neutral']">
+                    {{ config.enabled !== false ? 'Yes' : 'No' }}
+                  </span>
+                </dd>
               </div>
               <div class="detail-row">
                 <dt>Metrics</dt>
@@ -300,7 +323,7 @@
           </div>
         </div>
 
-        <!-- Backends (Load Balancing) -->
+        <!-- Backends (Load Balancing / Canary) -->
         <div v-if="backendsList.length" class="card">
           <div class="card-header">
             <div class="card-header-title">
@@ -310,8 +333,7 @@
               <h2>Backends</h2>
             </div>
             <div style="display: flex; gap: 4px;">
-              <span v-if="isWeighted" class="badge badge-warning">Canary</span>
-              <span v-else class="badge badge-info">Round Robin</span>
+              <span :class="['badge', routingBadge]">{{ routingLabel }}</span>
               <span class="badge badge-neutral">{{ backendsList.length }} endpoint{{ backendsList.length !== 1 ? 's' : '' }}</span>
             </div>
           </div>
@@ -321,17 +343,38 @@
                 <div class="backend-info">
                   <div class="backend-endpoint-row">
                     <span class="backend-index">{{ i + 1 }}</span>
-                    <span class="backend-endpoint text-mono">{{ b.endpoint }}</span>
-                    <button class="copy-btn" @click="copyToClipboard(b.endpoint)" title="Copy endpoint">
+                    <span class="backend-endpoint text-mono">{{ b.endpoint || '-' }}</span>
+                    <button v-if="b.endpoint" class="copy-btn" @click="copyToClipboard(b.endpoint)" title="Copy endpoint">
                       <svg width="13" height="13" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                         <rect x="9" y="9" width="13" height="13" rx="2" stroke-width="2"/><path stroke-width="2" d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1"/>
                       </svg>
                     </button>
                   </div>
-                  <span v-if="isWeighted" class="backend-weight-label">{{ b.weight }}%</span>
+                  <div class="backend-tags">
+                    <template v-if="b.match.length">
+                      <span class="badge badge-warning">Canary · {{ b.exclusive ? 'exclusive' : 'pooled' }}</span>
+                      <span v-if="b.exclusive && b.priority" class="badge badge-neutral">priority {{ b.priority }}</span>
+                      <span v-if="!b.exclusive" class="backend-weight-label">weight {{ b.weight }}</span>
+                    </template>
+                    <span v-else-if="isWeighted && b.share !== null" class="backend-weight-label">
+                      {{ Math.round(b.share) }}% <span class="text-muted">(weight {{ b.weight }})</span>
+                    </span>
+                  </div>
                 </div>
-                <div v-if="isWeighted" class="backend-bar-track">
-                  <div class="backend-bar-fill" :style="{ width: b.weight + '%' }"></div>
+                <div v-if="!b.match.length && isWeighted && b.share !== null" class="backend-bar-track">
+                  <div class="backend-bar-fill" :style="{ width: b.share + '%' }"></div>
+                </div>
+                <div v-if="b.match.length" class="canary-rules">
+                  <div class="canary-rules-label">
+                    {{ b.exclusive ? 'Receives all requests that satisfy every condition:' : 'Joins the weighted pool for requests that satisfy every condition:' }}
+                  </div>
+                  <div v-for="(m, j) in b.match" :key="j" class="canary-rule">
+                    <span v-if="j > 0" class="canary-and">AND</span>
+                    <span class="badge badge-neutral">{{ m.source }}</span>
+                    <span v-if="m.source !== 'ip'" class="text-mono">{{ m.name }}</span>
+                    <span class="canary-op">{{ m.operator }}</span>
+                    <span class="text-mono canary-value">{{ m.value }}</span>
+                  </div>
                 </div>
               </div>
             </div>
@@ -389,27 +432,100 @@
               <div class="detail-row">
                 <dt>Interval</dt>
                 <dd>
-                  <span class="health-value">{{ healthCheck.interval || '-' }}</span>
+                  <span class="health-value">{{ healthCheck.interval || '30s' }}</span>
+                  <span v-if="!healthCheck.interval" class="relative-time">default</span>
                 </dd>
               </div>
               <div class="detail-row">
                 <dt>Timeout</dt>
                 <dd>
-                  <span class="health-value">{{ healthCheck.timeout || '-' }}</span>
+                  <span class="health-value">{{ healthCheck.timeout || '10s' }}</span>
+                  <span v-if="!healthCheck.timeout" class="relative-time">default</span>
                 </dd>
               </div>
-              <div v-if="healthCheck.healthyStatuses?.length" class="detail-row">
+              <div class="detail-row">
                 <dt>Healthy Statuses</dt>
                 <dd>
-                  <span v-for="s in healthCheck.healthyStatuses" :key="s" class="badge badge-success detail-badge">{{ s }}</span>
+                  <template v-if="healthCheck.healthyStatuses?.length">
+                    <span v-for="s in healthCheck.healthyStatuses" :key="s" class="badge badge-success detail-badge">{{ s }}</span>
+                  </template>
+                  <span v-else class="text-muted">Any status below 400</span>
                 </dd>
               </div>
             </dl>
           </div>
         </div>
 
-        <!-- Security -->
-        <div v-if="security" class="card">
+        <!-- Maintenance -->
+        <div v-if="maintenance" class="card">
+          <div class="card-header">
+            <div class="card-header-title">
+              <svg width="16" height="16" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M14.7 6.3a1 1 0 000 1.4l1.6 1.6a1 1 0 001.4 0l3.77-3.77a6 6 0 01-7.94 7.94l-6.91 6.91a2.12 2.12 0 01-3-3l6.91-6.91a6 6 0 017.94-7.94l-3.76 3.76z" />
+              </svg>
+              <h2>Maintenance</h2>
+            </div>
+            <span :class="['badge', maintenanceOn ? 'badge-warning' : 'badge-neutral']">{{ maintenanceOn ? 'Active' : 'Off' }}</span>
+          </div>
+          <div class="card-body">
+            <dl class="detail-grid">
+              <div class="detail-row">
+                <dt>Status Code</dt>
+                <dd class="text-mono">{{ maintenance.statusCode ?? 503 }}</dd>
+              </div>
+              <div class="detail-row">
+                <dt>Message</dt>
+                <dd>{{ maintenance.message || '503 Service temporarily unavailable' }}</dd>
+              </div>
+              <div v-if="maintenance.html" class="detail-row">
+                <dt>HTML Page</dt>
+                <dd>
+                  <button class="btn btn-secondary btn-sm" @click="showMaintenanceHtml = !showMaintenanceHtml">
+                    {{ showMaintenanceHtml ? 'Hide preview' : 'Preview' }}
+                  </button>
+                </dd>
+              </div>
+            </dl>
+            <iframe
+              v-if="maintenance.html && showMaintenanceHtml"
+              class="html-preview-frame"
+              sandbox=""
+              :srcdoc="maintenance.html"
+              title="Maintenance page preview"
+            ></iframe>
+          </div>
+        </div>
+
+        <!-- TLS certificate -->
+        <div v-if="tls" class="card">
+          <div class="card-header">
+            <div class="card-header-title">
+              <svg width="16" height="16" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <rect x="5" y="11" width="14" height="10" rx="2" stroke-width="2"/><path stroke-width="2" d="M8 11V7a4 4 0 018 0v4"/>
+              </svg>
+              <h2>TLS Certificate</h2>
+            </div>
+          </div>
+          <div class="card-body">
+            <dl class="detail-grid">
+              <div class="detail-row">
+                <dt>Provider</dt>
+                <dd :class="{ 'text-mono': tls.provider && tls.provider !== 'none' }">{{ tlsProviderLabel }}</dd>
+              </div>
+              <div class="detail-row">
+                <dt>Custom Certificate</dt>
+                <dd class="text-mono">{{ describeMaterial(tls.certificate?.cert) }}</dd>
+              </div>
+              <div v-if="tls.certificate?.key" class="detail-row">
+                <dt>Private Key</dt>
+                <dd class="text-mono">{{ describeMaterial(tls.certificate?.key) }}</dd>
+              </div>
+            </dl>
+          </div>
+        </div>
+
+        <!-- Security & upstream TLS -->
+        <div class="card">
           <div class="card-header">
             <div class="card-header-title">
               <svg width="16" height="16" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -417,6 +533,7 @@
               </svg>
               <h2>Security</h2>
             </div>
+            <span v-if="hasMtls" class="badge badge-info">mTLS</span>
           </div>
           <div class="card-body">
             <dl class="detail-grid">
@@ -436,15 +553,30 @@
                   </span>
                 </dd>
               </div>
-              <div v-if="security.tls" class="detail-row">
-                <dt>TLS Skip Verify</dt>
+              <div class="detail-row">
+                <dt>Upstream TLS Verify</dt>
                 <dd>
-                  <span :class="['badge', security.tls.insecureSkipVerify ? 'badge-warning' : 'badge-success']">
-                    {{ security.tls.insecureSkipVerify ? 'Yes (insecure)' : 'No' }}
+                  <span :class="['badge', upstreamTls?.insecureSkipVerify ? 'badge-warning' : 'badge-success']">
+                    {{ upstreamTls?.insecureSkipVerify ? 'Skipped (insecure)' : 'Verified' }}
                   </span>
                 </dd>
               </div>
+              <div v-if="upstreamTls?.rootCAs" class="detail-row">
+                <dt>Root CAs</dt>
+                <dd class="text-mono">{{ describeMaterial(upstreamTls?.rootCAs) }}</dd>
+              </div>
+              <div v-if="upstreamTls?.clientCert || upstreamTls?.clientKey" class="detail-row">
+                <dt>Client Certificate</dt>
+                <dd class="text-mono">{{ describeMaterial(upstreamTls?.clientCert) }}</dd>
+              </div>
+              <div v-if="upstreamTls?.clientCert || upstreamTls?.clientKey" class="detail-row">
+                <dt>Client Key</dt>
+                <dd class="text-mono">{{ describeMaterial(upstreamTls?.clientKey) }}</dd>
+              </div>
             </dl>
+            <p v-if="(upstreamTls?.clientCert || upstreamTls?.clientKey) && !hasMtls" class="text-muted mtls-hint">
+              mTLS needs both a client certificate and a client key.
+            </p>
           </div>
         </div>
 
@@ -455,10 +587,11 @@
               <svg width="16" height="16" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 6h16M4 12h16M4 18h7" />
               </svg>
-              <h2>Additional Configuration</h2>
+              <h2>Other Keys</h2>
             </div>
           </div>
           <div class="card-body">
+            <p class="text-muted mtls-hint" style="margin: 0 0 10px">Not part of the Goma 1.x route schema; the gateway ignores them.</p>
             <pre class="code-block">{{ formatExtraFields() }}</pre>
           </div>
         </div>
@@ -530,7 +663,17 @@
 <script setup lang="ts">
 import { ref, computed, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
-import { routesApi, type Route } from '@/api/routes'
+import {
+  routesApi,
+  type Route,
+  type RouteBackend,
+  type BackendMatch,
+  type RouteConfig,
+  type RouteHealthCheck,
+  type RouteMaintenance,
+  type RouteSecurity,
+  type RouteTLS,
+} from '@/api/routes'
 import { useConfirm } from '@/composables/useConfirm'
 import { useNotificationStore } from '@/stores/notification'
 import RouteFormModal from '@/components/RouteFormModal.vue'
@@ -549,15 +692,20 @@ const editModalOpen = ref(false)
 const knownFieldKeys = new Set([
   'path', 'target', 'hosts', 'methods', 'rewrite', 'enabled',
   'priority', 'disableMetrics', 'middlewares', 'healthCheck', 'security',
-  'backends',
+  'backends', 'maintenance', 'tls',
 ])
 
-interface Backend {
+interface BackendView {
   endpoint: string
-  weight?: number
+  weight: number
+  exclusive: boolean
+  priority: number
+  match: BackendMatch[]
+  /** Share of stable (non-canary) traffic, in percent; null for canaries. */
+  share: number | null
 }
 
-const config = computed(() => route.value?.config || {})
+const config = computed<RouteConfig>(() => route.value?.config || {})
 
 const hostsList = computed(() => {
   const hosts = config.value.hosts
@@ -569,53 +717,93 @@ const methodsList = computed(() => {
   return Array.isArray(methods) ? methods.map(String) : []
 })
 
-const backendsList = computed((): Backend[] => {
+function isObj(v: unknown): v is Record<string, unknown> {
+  return !!v && typeof v === 'object' && !Array.isArray(v)
+}
+
+const backendsList = computed((): BackendView[] => {
   const backends = config.value.backends
   if (!Array.isArray(backends)) return []
-  return backends.map((b: unknown) => {
-    if (typeof b === 'string') return { endpoint: b }
-    if (b && typeof b === 'object') {
-      const obj = b as Record<string, unknown>
-      return {
-        endpoint: String(obj.endpoint || obj.url || obj.target || ''),
-        weight: typeof obj.weight === 'number' ? obj.weight : undefined,
-      }
-    }
-    return { endpoint: String(b) }
-  })
+  const list = (backends.filter(isObj) as RouteBackend[]).map(b => ({
+    endpoint: typeof b.endpoint === 'string' ? b.endpoint : '',
+    weight: typeof b.weight === 'number' ? b.weight : 0,
+    exclusive: b.exclusive === true,
+    priority: typeof b.priority === 'number' ? b.priority : 0,
+    match: Array.isArray(b.match) ? (b.match.filter(isObj) as BackendMatch[]) : [],
+    share: null as number | null,
+  }))
+  const stable = list.filter(b => !b.match.length)
+  const total = stable.reduce((sum, b) => sum + b.weight, 0)
+  for (const b of stable) b.share = total > 0 ? (b.weight / total) * 100 : 100 / stable.length
+  return list
 })
 
-const isWeighted = computed(() =>
-  backendsList.value.some(b => b.weight != null && b.weight > 0)
-)
+const isWeighted = computed(() => backendsList.value.some(b => !b.match.length && b.weight > 0))
+const hasCanary = computed(() => backendsList.value.some(b => b.match.length > 0))
+const routingLabel = computed(() => (hasCanary.value ? 'Canary' : isWeighted.value ? 'Weighted' : 'Round Robin'))
+const routingBadge = computed(() => (hasCanary.value ? 'badge-warning' : isWeighted.value ? 'badge-info' : 'badge-neutral'))
+
+const operatorLabels: Record<string, string> = {
+  equals: '=',
+  not_equals: '≠',
+  contains: 'contains',
+  not_contains: 'does not contain',
+  starts_with: 'starts with',
+  ends_with: 'ends with',
+  regex: 'matches',
+  in: 'in',
+}
+
+function matchText(m: BackendMatch): string {
+  const subject = m.source === 'ip' ? 'client IP' : `${m.source || '?'} ${m.name || '?'}`
+  return `${subject} ${operatorLabels[String(m.operator)] || m.operator || '?'} ${m.value ?? ''}`.trim()
+}
 
 const middlewaresList = computed(() => {
   const mw = config.value.middlewares
   return Array.isArray(mw) ? mw.map(String) : []
 })
 
-interface HealthCheckConfig {
-  path?: string
-  interval?: string
-  timeout?: string
-  healthyStatuses?: number[]
-}
-
-interface SecurityConfig {
-  forwardHostHeaders?: boolean
-  enableExploitProtection?: boolean
-  tls?: { insecureSkipVerify?: boolean }
-}
-
-const healthCheck = computed((): HealthCheckConfig | null => {
+const healthCheck = computed((): RouteHealthCheck | null => {
   const hc = config.value.healthCheck
-  return hc && typeof hc === 'object' ? hc as HealthCheckConfig : null
+  return isObj(hc) && Object.keys(hc).length ? (hc as RouteHealthCheck) : null
 })
 
-const security = computed((): SecurityConfig | null => {
+const security = computed((): RouteSecurity => {
   const sec = config.value.security
-  return sec && typeof sec === 'object' ? sec as SecurityConfig : null
+  return isObj(sec) ? (sec as RouteSecurity) : {}
 })
+
+const upstreamTls = computed(() => (isObj(security.value.tls) ? security.value.tls : null))
+const hasMtls = computed(() => !!(upstreamTls.value?.clientCert && upstreamTls.value?.clientKey))
+
+const maintenance = computed((): RouteMaintenance | null => {
+  const m = config.value.maintenance
+  return isObj(m) && Object.keys(m).length ? (m as RouteMaintenance) : null
+})
+const maintenanceOn = computed(() => maintenance.value?.enabled === true)
+const showMaintenanceHtml = ref(false)
+
+const tls = computed((): RouteTLS | null => {
+  const t = config.value.tls
+  return isObj(t) && Object.keys(t).length ? (t as RouteTLS) : null
+})
+const tlsProviderLabel = computed(() => {
+  const p = tls.value?.provider
+  if (!p) return 'Default provider'
+  if (p.toLowerCase() === 'none') return 'None (no automatic certificate)'
+  return p
+})
+
+/** Describes PEM material without printing it: inline, a file path, or encrypted. */
+function describeMaterial(v: unknown): string {
+  if (typeof v !== 'string' || !v.trim()) return '-'
+  const s = v.trim()
+  if (s.includes('-----BEGIN PGP MESSAGE-----')) return 'Encrypted'
+  if (s.startsWith('-----BEGIN')) return 'Inline PEM'
+  if (s.startsWith('/') || s.startsWith('./') || /\.(pem|crt|cer|key)$/i.test(s)) return s
+  return 'Inline (base64)'
+}
 
 const extraFields = computed(() => {
   const result: Record<string, unknown> = {}
@@ -1378,6 +1566,70 @@ onMounted(async () => {
 .middleware-name {
   font-size: 14px;
   color: var(--text-primary);
+}
+
+/* Canary rules */
+.backend-tags {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.canary-rules {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-top: 4px;
+}
+.canary-rules-label {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+.canary-rule {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 13px;
+}
+.canary-and {
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--text-muted);
+}
+.canary-op {
+  color: var(--text-secondary);
+  font-style: italic;
+}
+.canary-value {
+  color: var(--primary-600);
+}
+.tf-backend-canary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.tf-backend-canary-rule {
+  font-size: 11px;
+  color: var(--text-muted);
+  font-family: 'JetBrains Mono', 'Fira Code', monospace;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.html-preview-frame {
+  display: block;
+  width: 100%;
+  height: 280px;
+  margin-top: 12px;
+  border: 1px solid var(--border-primary);
+  border-radius: var(--radius);
+  background: #fff;
+}
+.mtls-hint {
+  font-size: 12px;
+  margin-top: 8px;
 }
 
 /* Backends */

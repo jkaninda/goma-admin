@@ -68,6 +68,7 @@ func (r *InstanceRepository) List(ctx context.Context) ([]models.Instance, error
 }
 
 func (r *InstanceRepository) Update(ctx context.Context, instance *models.Instance) error {
+	metricsAuth, reloadToken, analyticsRedisURL := instance.EncryptedSecrets()
 	return r.db.WithContext(ctx).Model(instance).Updates(map[string]interface{}{
 		"name":                  instance.Name,
 		"environment":           instance.Environment,
@@ -76,7 +77,7 @@ func (r *InstanceRepository) Update(ctx context.Context, instance *models.Instan
 		"enable_metrics":        instance.EnableMetrics,
 		"metrics_endpoint":      instance.MetricsEndpoint,
 		"metrics_auth_type":     instance.MetricsAuthType,
-		"metrics_auth_value":    instance.MetricsAuthValue,
+		"metrics_auth_value":    metricsAuth,
 		"health_endpoint":       instance.HealthEndpoint,
 		"version":               instance.Version,
 		"region":                instance.Region,
@@ -89,7 +90,34 @@ func (r *InstanceRepository) Update(ctx context.Context, instance *models.Instan
 		"auto_sync":             instance.AutoSync,
 		"write_config":          instance.WriteConfig,
 		"include_docker_routes": instance.IncludeDockerRoutes,
+		"reload_enabled":        instance.ReloadEnabled,
+		"reload_url":            instance.ReloadURL,
+		"reload_token":          reloadToken,
+		"route_health_enabled":  instance.RouteHealthEnabled,
+		"route_health_endpoint": instance.RouteHealthEndpoint,
+		"analytics_enabled":     instance.AnalyticsEnabled,
+		"analytics_redis_url":   analyticsRedisURL,
+		"analytics_stream":      instance.AnalyticsStream,
+		"analytics_gateway_id":  instance.AnalyticsGatewayID,
 	}).Error
+}
+
+// UpdateGatewayConfig stores the instance's gateway-level config.
+func (r *InstanceRepository) UpdateGatewayConfig(ctx context.Context, id uint, cfg models.JSONB) error {
+	return r.db.WithContext(ctx).Model(&models.Instance{}).Where("id = ?", id).
+		Update("gateway_config", cfg).Error
+}
+
+// UpdateReloadResult records the outcome of the latest reload call.
+func (r *InstanceRepository) UpdateReloadResult(ctx context.Context, id uint, status, message string, routes int) error {
+	now := time.Now()
+	return r.db.WithContext(ctx).Model(&models.Instance{}).Where("id = ?", id).
+		Updates(map[string]interface{}{
+			"last_reload_at":      now,
+			"last_reload_status":  status,
+			"last_reload_message": message,
+			"last_reload_routes":  routes,
+		}).Error
 }
 
 func (r *InstanceRepository) UpdateStatus(ctx context.Context, id uint, status string) error {
@@ -99,6 +127,9 @@ func (r *InstanceRepository) UpdateStatus(ctx context.Context, id uint, status s
 }
 
 func (r *InstanceRepository) Delete(ctx context.Context, id uint) error {
+	if err := r.db.WithContext(ctx).Where("instance_id = ?", id).Delete(&models.MetricsSample{}).Error; err != nil {
+		return err
+	}
 	result := r.db.WithContext(ctx).Delete(&models.Instance{}, id)
 	if result.RowsAffected == 0 {
 		return fmt.Errorf("instance not found: %d", id)

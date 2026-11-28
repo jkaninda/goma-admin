@@ -23,7 +23,7 @@ services:
   # and hot-reloads on every change — no restart required.
   # ---------------------------------------------------------------------------
   goma-gateway:
-    image: jkaninda/goma-gateway:latest
+    image: jkaninda/goma-gateway:1.2.2
     container_name: goma-gateway
     restart: unless-stopped
     ports:
@@ -33,6 +33,8 @@ services:
       GOMA_LOG_LEVEL: info
       GOMA_ENTRYPOINT_WEB_ADDRESS: :80
       GOMA_ENTRYPOINT_WEB_SECURE_ADDRESS: :443
+      # Shared with Goma Admin's instance "Reload" setting (see goma.yml).
+      GOMA_RELOAD_TOKEN: ${GOMA_RELOAD_TOKEN:-}
     volumes:
       - providers:/etc/goma/providers
       - ./goma.yml:/etc/goma/goma.yml:ro

@@ -30,6 +30,13 @@
         <h1>{{ instance.name }}</h1>
         <span v-if="instance.builtIn" class="badge badge-info">Built-in</span>
         <span :class="['badge', statusBadge(instance.status)]">{{ instance.status }}</span>
+        <span
+          v-if="instance.reloadEnabled && instance.lastReloadStatus"
+          :class="['badge', instance.lastReloadStatus === 'ok' ? 'badge-success' : 'badge-danger']"
+          :title="instance.lastReloadMessage || ''"
+        >
+          {{ instance.lastReloadStatus === 'ok' ? 'reloaded' : 'reload failed' }} {{ relativeTime(instance.lastReloadAt) }}
+        </span>
         <div class="header-actions">
           <button v-if="!instance.builtIn" class="btn btn-secondary btn-sm" :disabled="exporting" @click="exportConfig">
             <svg width="14" height="14" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -37,13 +44,13 @@
             </svg>
             Export
           </button>
-          <button class="btn btn-secondary btn-sm" @click="openEdit">
+          <button v-if="auth.isAdmin" class="btn btn-secondary btn-sm" @click="showEdit = true">
             <svg width="14" height="14" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" />
             </svg>
             Edit
           </button>
-          <button v-if="!instance.builtIn" class="btn btn-danger btn-sm" @click="handleDelete">
+          <button v-if="auth.isAdmin && !instance.builtIn" class="btn btn-danger btn-sm" @click="handleDelete">
             <svg width="14" height="14" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
             </svg>
@@ -52,10 +59,17 @@
         </div>
       </div>
 
-      <div class="detail-grid">
+      <div v-if="!instance.builtIn" class="tabs">
+        <button v-for="t in tabs" :key="t.id" :class="['tab', { active: tab === t.id }]" @click="setTab(t.id)">
+          {{ t.label }}
+          <span v-if="t.off" class="tab-off">off</span>
+        </button>
+      </div>
+
+      <!-- Overview -->
+      <div v-show="tab === 'overview'" class="detail-grid">
         <!-- Sidebar column -->
         <div class="detail-sidebar">
-          <!-- Details Card -->
           <div class="card">
             <div class="card-header">
               <h2>Details</h2>
@@ -78,21 +92,25 @@
                 <div v-if="!instance.builtIn && instance.endpoint" class="detail-item">
                   <dt>Health Check</dt>
                   <dd>
-                    <button class="btn btn-secondary btn-sm" :disabled="checking" @click="checkHealth">
+                    <button class="btn btn-secondary btn-sm" :disabled="checking || !auth.canWrite" @click="checkHealth">
                       {{ checking ? 'Checking...' : 'Check Health' }}
                     </button>
                   </dd>
                 </div>
                 <div class="detail-item">
                   <dt>Endpoint</dt>
-                  <dd class="text-mono">{{ instance.endpoint }}</dd>
+                  <dd class="text-mono dd-wrap">{{ instance.endpoint }}</dd>
+                </div>
+                <div v-if="!instance.builtIn" class="detail-item">
+                  <dt>Health Endpoint</dt>
+                  <dd class="text-mono dd-wrap">{{ instance.healthEndpoint || `${trimSlash(instance.endpoint)}/healthz` }}</dd>
                 </div>
                 <div v-if="instance.region" class="detail-item">
                   <dt>Region</dt>
                   <dd>{{ instance.region }}</dd>
                 </div>
                 <div v-if="instance.version" class="detail-item">
-                  <dt>Version</dt>
+                  <dt>Gateway Version</dt>
                   <dd>{{ instance.version }}</dd>
                 </div>
                 <div v-if="instance.description" class="detail-item">
@@ -109,7 +127,23 @@
             </div>
           </div>
 
-          <!-- Provider Settings Card -->
+          <div v-if="!instance.builtIn" class="card">
+            <div class="card-header">
+              <h2>Integrations</h2>
+            </div>
+            <div class="card-body">
+              <dl class="detail-list">
+                <div v-for="f in features" :key="f.label" class="detail-item">
+                  <dt>{{ f.label }}</dt>
+                  <dd>
+                    <span :class="['badge', f.on ? 'badge-success' : 'badge-neutral']">{{ f.on ? 'enabled' : 'off' }}</span>
+                    <span v-if="f.on && f.detail" class="last-seen-text">{{ f.detail }}</span>
+                  </dd>
+                </div>
+              </dl>
+            </div>
+          </div>
+
           <div v-if="!instance.builtIn" class="card">
             <div class="card-header">
               <h2>Provider Settings</h2>
@@ -122,7 +156,7 @@
                     <button
                       :class="['toggle-btn', { active: instance.writeConfig }]"
                       @click="toggleField('writeConfig', !instance.writeConfig)"
-                      :disabled="saving"
+                      :disabled="saving || !auth.isAdmin"
                     >
                       <span class="toggle-slider"></span>
                     </button>
@@ -135,18 +169,18 @@
                     <button
                       :class="['toggle-btn', { active: instance.includeDockerRoutes }]"
                       @click="toggleField('includeDockerRoutes', !instance.includeDockerRoutes)"
-                      :disabled="saving"
+                      :disabled="saving || !auth.isAdmin"
                     >
                       <span class="toggle-slider"></span>
                     </button>
                     <span class="toggle-hint">{{ instance.includeDockerRoutes ? 'Writes docker-provider.yaml' : 'Disabled' }}</span>
                   </dd>
                 </div>
+                <p v-if="!auth.isAdmin" class="toggle-hint" style="margin-left: 0">Changing these needs the admin role.</p>
               </dl>
             </div>
           </div>
 
-          <!-- Metadata Card -->
           <div class="card">
             <div class="card-header">
               <h2>Metadata</h2>
@@ -172,81 +206,17 @@
 
         <!-- Main column -->
         <div class="detail-main">
-          <!-- Metrics Card -->
-          <div v-if="!instance.builtIn && instance.enableMetrics" class="card">
-            <div class="card-header">
-              <h2>Metrics</h2>
-              <button class="btn btn-secondary btn-sm" :disabled="metricsLoading" @click="fetchMetrics">
-                {{ metricsLoading ? 'Loading...' : 'Refresh' }}
-              </button>
-            </div>
-            <div class="card-body">
-              <div v-if="metricsLoading && !metrics" class="empty-state" style="padding: 24px">
-                <div class="spinner" style="width: 24px; height: 24px;"></div>
-              </div>
-              <div v-else-if="metricsError" class="empty-state" style="padding: 24px">
-                <p>{{ metricsError }}</p>
-              </div>
-              <div v-else-if="metrics">
-                <!-- Summary stats -->
-                <div class="metrics-summary">
-                  <div class="metric-stat">
-                    <span class="metric-value">{{ formatNumber(metrics.totalRequests) }}</span>
-                    <span class="metric-label">Requests</span>
-                  </div>
-                  <div class="metric-stat">
-                    <span class="metric-value" :class="{ 'metric-danger': metrics.errorRate > 5 }">{{ metrics.errorRate }}%</span>
-                    <span class="metric-label">Error Rate</span>
-                  </div>
-                  <div class="metric-stat">
-                    <span class="metric-value">{{ metrics.avgLatencyMs }}ms</span>
-                    <span class="metric-label">Avg Latency</span>
-                  </div>
-                  <div class="metric-stat">
-                    <span class="metric-value">{{ metrics.realtimeVisitors }}</span>
-                    <span class="metric-label">Active Visitors</span>
-                  </div>
-                  <div class="metric-stat">
-                    <span class="metric-value">{{ formatUptime(metrics.uptimeSeconds) }}</span>
-                    <span class="metric-label">Uptime</span>
-                  </div>
-                </div>
-
-                <!-- Route metrics table -->
-                <div v-if="metrics.routeMetrics?.length" class="metrics-table-wrap">
-                  <table class="metrics-table">
-                    <thead>
-                      <tr>
-                        <th>Route</th>
-                        <th class="text-right">Requests</th>
-                        <th class="text-right">Errors</th>
-                        <th class="text-right">Error Rate</th>
-                        <th class="text-right">Avg Latency</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      <tr v-for="rm in metrics.routeMetrics" :key="rm.routeName">
-                        <td class="text-mono">{{ rm.routeName }}</td>
-                        <td class="text-right">{{ formatNumber(rm.totalRequests) }}</td>
-                        <td class="text-right">{{ formatNumber(rm.errorCount) }}</td>
-                        <td class="text-right" :class="{ 'metric-danger': rm.errorRate > 5 }">{{ rm.errorRate }}%</td>
-                        <td class="text-right">{{ rm.avgLatencyMs }}ms</td>
-                      </tr>
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-              <div v-else class="empty-state" style="padding: 24px">
-                <p>No metrics available</p>
-              </div>
-            </div>
-          </div>
+          <template v-if="!instance.builtIn">
+            <ReloadCard :instance="instance" @updated="instance = $event" @edit="showEdit = true" />
+            <RouteHealthPanel :key="`rh-${instance.id}-${instance.routeHealthEnabled}`" :instance="instance" @edit="showEdit = true" />
+            <CompatibilityPanel :instance-id="instance.id" :refresh-key="configVersion" />
+          </template>
 
           <!-- Repository Card -->
           <div v-if="!instance.builtIn && instance.repositoryId" class="card">
             <div class="card-header">
               <h2>Git Repository</h2>
-              <button class="btn btn-secondary btn-sm" :disabled="repoSyncing" @click="syncFromRepo">
+              <button class="btn btn-secondary btn-sm" :disabled="repoSyncing || !auth.canWrite" @click="syncFromRepo">
                 {{ repoSyncing ? 'Syncing...' : 'Sync from Repo' }}
               </button>
             </div>
@@ -324,16 +294,17 @@
                 >
                   <div class="route-info">
                     <span class="route-name">{{ route.name }}</span>
-                    <span class="route-path text-mono">{{ route.path || '-' }}</span>
+                    <span class="route-path text-mono">{{ route.config?.path || '-' }}</span>
                   </div>
                   <div class="route-meta">
                     <span
-                      v-for="method in (route.methods || []).slice(0, 3)"
+                      v-for="method in routeMethods(route.config).slice(0, 3)"
                       :key="method"
                       class="badge badge-info"
                     >{{ method }}</span>
-                    <span :class="['badge', route.enabled !== false ? 'badge-success' : 'badge-neutral']">
-                      {{ route.enabled !== false ? 'enabled' : 'disabled' }}
+                    <span v-if="route.config?.maintenance?.enabled" class="badge badge-warning">maintenance</span>
+                    <span :class="['badge', route.config?.enabled !== false ? 'badge-success' : 'badge-neutral']">
+                      {{ route.config?.enabled !== false ? 'enabled' : 'disabled' }}
                     </span>
                   </div>
                 </router-link>
@@ -365,133 +336,62 @@
               </div>
             </div>
           </div>
-
         </div>
       </div>
 
-      <!-- Edit Modal -->
-      <Modal :show="showEdit" title="Edit Instance" @close="closeEdit">
-        <form @submit.prevent="handleEditSubmit">
-          <div class="modal-body">
-            <div class="form-group">
-              <label class="form-label" for="edit-name">Name</label>
-              <input id="edit-name" v-model="editForm.name" class="form-input" required placeholder="my-gateway" :disabled="instance.builtIn" />
-            </div>
-            <div class="form-grid">
-              <div class="form-group">
-                <label class="form-label" for="edit-env">Environment</label>
-                <select id="edit-env" v-model="editForm.environment" class="form-select">
-                  <option value="development">Development</option>
-                  <option value="staging">Staging</option>
-                  <option value="production">Production</option>
-                  <option value="testing">Testing</option>
-                </select>
-              </div>
-              <div class="form-group">
-                <label class="form-label" for="edit-region">Region</label>
-                <input id="edit-region" v-model="editForm.region" class="form-input" placeholder="us-east-1" />
-              </div>
-            </div>
-            <div class="form-group">
-              <label class="form-label" for="edit-endpoint">Endpoint</label>
-              <input id="edit-endpoint" v-model="editForm.endpoint" class="form-input" required placeholder="https://gateway.example.com" />
-            </div>
-            <div class="form-group">
-              <label class="form-label" for="edit-desc">Description</label>
-              <input id="edit-desc" v-model="editForm.description" class="form-input" placeholder="Optional description" />
-            </div>
+      <!-- Lazily mounted tabs; kept alive once opened. -->
+      <template v-if="!instance.builtIn">
+        <div v-if="visited.metrics" v-show="tab === 'metrics'">
+          <MetricsPanel :instance="instance" @edit="showEdit = true" />
+        </div>
+        <div v-if="visited.analytics" v-show="tab === 'analytics'">
+          <AnalyticsPanel :instance="instance" @edit="showEdit = true" />
+        </div>
+        <div v-if="visited.gateway" v-show="tab === 'gateway'">
+          <GatewayConfigPanel :instance-id="instance.id" />
+        </div>
+      </template>
 
-            <!-- Metrics Section -->
-            <div class="form-section-divider">
-              <span class="form-section-title">Metrics</span>
-            </div>
-            <div class="form-group">
-              <label class="form-label form-label-inline" for="edit-enable-metrics">
-                <input id="edit-enable-metrics" type="checkbox" v-model="editForm.enableMetrics" class="form-checkbox" />
-                Enable Metrics
-              </label>
-              <span class="form-hint">Fetch Prometheus metrics from this instance</span>
-            </div>
-            <template v-if="editForm.enableMetrics">
-              <div class="form-group">
-                <label class="form-label" for="edit-metrics-endpoint">Metrics Endpoint</label>
-                <input id="edit-metrics-endpoint" v-model="editForm.metricsEndpoint" class="form-input" placeholder="Defaults to endpoint/metrics" />
-                <span class="form-hint">Leave empty to use {endpoint}/metrics</span>
-              </div>
-              <div class="form-grid">
-                <div class="form-group">
-                  <label class="form-label" for="edit-metrics-auth-type">Auth Type</label>
-                  <select id="edit-metrics-auth-type" v-model="editForm.metricsAuthType" class="form-select">
-                    <option value="">None</option>
-                    <option value="basic">Basic Auth</option>
-                    <option value="bearer">Bearer Token</option>
-                    <option value="header">Custom Header</option>
-                  </select>
-                </div>
-                <div v-if="editForm.metricsAuthType" class="form-group">
-                  <label class="form-label" for="edit-metrics-auth-value">Auth Value</label>
-                  <input
-                    id="edit-metrics-auth-value"
-                    v-model="editForm.metricsAuthValue"
-                    class="form-input"
-                    type="password"
-                    :placeholder="instance?.hasMetricsAuth ? '••••••• (leave empty to keep)' : (editForm.metricsAuthType === 'basic' ? 'user:password' : 'token')"
-                  />
-                </div>
-              </div>
-            </template>
-
-            <!-- Repository Section -->
-            <div class="form-section-divider">
-              <span class="form-section-title">Git Repository</span>
-            </div>
-            <div class="form-group">
-              <label class="form-label" for="edit-repo">Repository</label>
-              <select id="edit-repo" v-model="editForm.repositoryId" class="form-select">
-                <option :value="null">None</option>
-                <option v-for="r in repositories" :key="r.id" :value="r.id">{{ r.name }} ({{ r.branch }})</option>
-              </select>
-            </div>
-            <template v-if="editForm.repositoryId">
-              <div class="form-group">
-                <label class="form-label" for="edit-repo-path">Config Path</label>
-                <input id="edit-repo-path" v-model="editForm.repositoryPath" class="form-input" placeholder="e.g. production/gateway-1" />
-                <span class="form-hint">Path within the repository where YAML configs are stored</span>
-              </div>
-              <div class="form-group">
-                <label class="form-label form-label-inline" for="edit-auto-sync">
-                  <input id="edit-auto-sync" type="checkbox" v-model="editForm.autoSync" class="form-checkbox" />
-                  Auto-sync on push
-                </label>
-              </div>
-            </template>
-          </div>
-          <div class="modal-footer">
-            <button type="button" class="btn btn-secondary" @click="closeEdit">Cancel</button>
-            <button type="submit" class="btn btn-primary" :disabled="editSaving">
-              {{ editSaving ? 'Saving...' : 'Update' }}
-            </button>
-          </div>
-        </form>
-      </Modal>
+      <InstanceFormModal
+        :show="showEdit"
+        :instance="instance"
+        :repositories="repositories"
+        @close="showEdit = false"
+        @saved="onSaved"
+      />
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
-import { ref, reactive, computed, onMounted } from 'vue'
-import { useRouter } from 'vue-router'
-import { instancesApi, type Instance, type InstanceCreateRequest } from '@/api/instances'
+import { ref, reactive, computed, onMounted, onUnmounted } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import { instancesApi, type Instance } from '@/api/instances'
 import { dockerApi, type DockerStatus } from '@/api/docker'
-import { metricsApi, type InstanceMetrics } from '@/api/metrics'
 import { repositoriesApi, type Repository } from '@/api/repositories'
+import { RELOAD_EVENT_TYPES } from '@/api/events'
+import { apiErrorMessage } from '@/api/errors'
+import { useAuthStore } from '@/stores/auth'
+import { useEventsStore } from '@/stores/events'
 import { useNotificationStore } from '@/stores/notification'
 import { useConfirm } from '@/composables/useConfirm'
-import Modal from '@/components/Modal.vue'
+import { downloadText, relativeTime } from '@/utils/format'
+import InstanceFormModal from '@/components/InstanceFormModal.vue'
+import ReloadCard from '@/components/instance/ReloadCard.vue'
+import RouteHealthPanel from '@/components/instance/RouteHealthPanel.vue'
+import CompatibilityPanel from '@/components/instance/CompatibilityPanel.vue'
+import MetricsPanel from '@/components/instance/MetricsPanel.vue'
+import AnalyticsPanel from '@/components/instance/AnalyticsPanel.vue'
+import GatewayConfigPanel from '@/components/instance/GatewayConfigPanel.vue'
+
+type TabId = 'overview' | 'metrics' | 'analytics' | 'gateway'
 
 const props = defineProps<{ id: string }>()
 const numericId = computed(() => Number(props.id))
+const route = useRoute()
 const router = useRouter()
+const auth = useAuthStore()
+const events = useEventsStore()
 const notify = useNotificationStore()
 const { confirm } = useConfirm()
 
@@ -503,33 +403,54 @@ const checking = ref(false)
 const exporting = ref(false)
 const instance = ref<Instance | null>(null)
 const dockerStatus = ref<DockerStatus | null>(null)
-const metrics = ref<InstanceMetrics | null>(null)
-const metricsLoading = ref(false)
-const metricsError = ref('')
 const showEdit = ref(false)
-const editSaving = ref(false)
 const repoSyncing = ref(false)
 const repositories = ref<Repository[]>([])
+/** Bumped when the instance's routes or middlewares change, to re-run the compatibility check. */
+const configVersion = ref(0)
+
+const TAB_IDS: TabId[] = ['overview', 'metrics', 'analytics', 'gateway']
+const initialTab = TAB_IDS.includes(route.query.tab as TabId) ? (route.query.tab as TabId) : 'overview'
+const tab = ref<TabId>(initialTab)
+const visited = reactive<Record<TabId, boolean>>({ overview: true, metrics: false, analytics: false, gateway: false })
+visited[initialTab] = true
+
+const tabs = computed(() => [
+  { id: 'overview' as TabId, label: 'Overview', off: false },
+  { id: 'metrics' as TabId, label: 'Metrics', off: !instance.value?.enableMetrics },
+  { id: 'analytics' as TabId, label: 'Analytics', off: !instance.value?.analyticsEnabled },
+  { id: 'gateway' as TabId, label: 'Gateway Config', off: false },
+])
+
+function setTab(id: TabId) {
+  tab.value = id
+  visited[id] = true
+  router.replace({ query: { ...route.query, tab: id === 'overview' ? undefined : id } })
+}
+
+const features = computed(() => {
+  const i = instance.value
+  if (!i) return []
+  return [
+    { label: 'Metrics', on: i.enableMetrics, detail: i.metricsEndpoint || '' },
+    { label: 'Reload', on: i.reloadEnabled, detail: i.hasReloadToken ? 'token stored' : 'no token' },
+    { label: 'Route Health', on: i.routeHealthEnabled, detail: i.routeHealthEndpoint || '' },
+    { label: 'Analytics', on: i.analyticsEnabled, detail: i.analyticsStream || 'goma:analytics' },
+  ]
+})
 
 const repoName = computed(() => {
   if (!instance.value?.repositoryId) return ''
-  const r = repositories.value.find(r => r.id === instance.value?.repositoryId)
-  return r?.name || ''
+  return repositories.value.find((r) => r.id === instance.value?.repositoryId)?.name || ''
 })
-const editForm = reactive<InstanceCreateRequest>({
-  name: '',
-  environment: 'development',
-  description: '',
-  endpoint: '',
-  region: '',
-  enableMetrics: false,
-  metricsEndpoint: '',
-  metricsAuthType: '',
-  metricsAuthValue: '',
-  repositoryId: null as number | null,
-  repositoryPath: '',
-  autoSync: false,
-})
+
+function trimSlash(s: string): string {
+  return s.replace(/\/+$/, '')
+}
+
+function routeMethods(config: Record<string, any> | undefined): string[] {
+  return Array.isArray(config?.methods) ? config!.methods : []
+}
 
 function statusBadge(status: string): string {
   const map: Record<string, string> = {
@@ -551,92 +472,22 @@ function envBadge(env: string): string {
   return map[env] || 'badge-neutral'
 }
 
-function relativeTime(dateStr: string): string {
-  const date = new Date(dateStr)
-  const now = new Date()
-  const diffMs = now.getTime() - date.getTime()
-  const diffSec = Math.floor(diffMs / 1000)
-  if (diffSec < 60) return `${diffSec}s ago`
-  const diffMin = Math.floor(diffSec / 60)
-  if (diffMin < 60) return `${diffMin}m ago`
-  const diffHr = Math.floor(diffMin / 60)
-  if (diffHr < 24) return `${diffHr}h ago`
-  const diffDay = Math.floor(diffHr / 24)
-  return `${diffDay}d ago`
-}
-
-function formatNumber(n: number): string {
-  if (n >= 1_000_000) return (n / 1_000_000).toFixed(1) + 'M'
-  if (n >= 1_000) return (n / 1_000).toFixed(1) + 'K'
-  return String(n)
-}
-
-function formatUptime(seconds: number): string {
-  if (seconds < 60) return Math.floor(seconds) + 's'
-  if (seconds < 3600) return Math.floor(seconds / 60) + 'm'
-  if (seconds < 86400) return Math.floor(seconds / 3600) + 'h'
-  return Math.floor(seconds / 86400) + 'd'
-}
-
 function formatDate(dateStr: string): string {
   return new Date(dateStr).toLocaleString()
 }
 
-async function fetchMetrics() {
-  if (!instance.value) return
-  metricsLoading.value = true
-  metricsError.value = ''
+async function refreshInstance() {
   try {
-    const res = await metricsApi.getMetrics(instance.value.id)
-    metrics.value = res.data
-  } catch (err: any) {
-    metricsError.value = err.response?.data?.message || 'Failed to fetch metrics'
-    metrics.value = null
-  } finally {
-    metricsLoading.value = false
+    instance.value = (await instancesApi.get(numericId.value)).data
+  } catch {
+    // keep what is shown
   }
 }
 
-function openEdit() {
-  if (!instance.value) return
-  const inst = instance.value
-  editForm.name = inst.name
-  editForm.environment = inst.environment
-  editForm.description = inst.description || ''
-  editForm.endpoint = inst.endpoint
-  editForm.region = inst.region || ''
-  editForm.enableMetrics = inst.enableMetrics
-  editForm.metricsEndpoint = inst.metricsEndpoint || ''
-  editForm.metricsAuthType = inst.metricsAuthType || ''
-  editForm.metricsAuthValue = ''
-  editForm.repositoryId = inst.repositoryId || null
-  editForm.repositoryPath = inst.repositoryPath || ''
-  editForm.autoSync = inst.autoSync
-  showEdit.value = true
-}
-
-function closeEdit() {
+function onSaved(updated: Instance) {
+  instance.value = { ...updated, routes: updated.routes ?? instance.value?.routes, middlewares: updated.middlewares ?? instance.value?.middlewares }
   showEdit.value = false
-}
-
-async function handleEditSubmit() {
-  if (!instance.value) return
-  editSaving.value = true
-  try {
-    const res = await instancesApi.update(instance.value.id, editForm)
-    instance.value = res.data
-    closeEdit()
-    notify.success('Instance updated')
-    if (instance.value.enableMetrics) {
-      fetchMetrics()
-    } else {
-      metrics.value = null
-    }
-  } catch (err: any) {
-    notify.error(err.response?.data?.message || 'Failed to update instance')
-  } finally {
-    editSaving.value = false
-  }
+  refreshInstance()
 }
 
 async function handleDelete() {
@@ -652,8 +503,8 @@ async function handleDelete() {
     await instancesApi.delete(instance.value.id)
     notify.success('Instance deleted')
     router.push('/instances')
-  } catch (err: any) {
-    notify.error(err.response?.data?.message || 'Failed to delete instance')
+  } catch (err) {
+    notify.error(apiErrorMessage(err, 'Failed to delete instance'))
   }
 }
 
@@ -662,16 +513,10 @@ async function exportConfig() {
   exporting.value = true
   try {
     const res = await instancesApi.exportConfig(instance.value.id)
-    const blob = new Blob([res.data as string], { type: 'application/x-yaml' })
-    const url = URL.createObjectURL(blob)
-    const a = document.createElement('a')
-    a.href = url
-    a.download = `${instance.value.name}.yaml`
-    a.click()
-    URL.revokeObjectURL(url)
+    downloadText(res.data as string, `${instance.value.name}.yaml`)
     notify.success('Config exported')
-  } catch (err: any) {
-    notify.error(err.response?.data?.message || 'Failed to export config')
+  } catch (err) {
+    notify.error(apiErrorMessage(err, 'Failed to export config'))
   } finally {
     exporting.value = false
   }
@@ -682,11 +527,11 @@ async function syncFromRepo() {
   repoSyncing.value = true
   try {
     await instancesApi.syncRepo(instance.value.id)
-    const res = await instancesApi.get(instance.value.id)
-    instance.value = res.data
+    await refreshInstance()
+    configVersion.value++
     notify.success('Synced from repository')
-  } catch (err: any) {
-    notify.error(err.response?.data?.message || 'Failed to sync from repository')
+  } catch (err) {
+    notify.error(apiErrorMessage(err, 'Failed to sync from repository', 'user'))
   } finally {
     repoSyncing.value = false
   }
@@ -697,11 +542,10 @@ async function checkHealth() {
   checking.value = true
   try {
     await instancesApi.checkHealth(instance.value.id)
-    const res = await instancesApi.get(instance.value.id)
-    instance.value = res.data
+    await refreshInstance()
     notify.success(`Health: ${instance.value.status}`)
-  } catch (err: any) {
-    notify.error(err.response?.data?.message || 'Health check failed')
+  } catch (err) {
+    notify.error(apiErrorMessage(err, 'Health check failed', 'user'))
   } finally {
     checking.value = false
   }
@@ -712,9 +556,9 @@ async function toggleField(field: 'writeConfig' | 'includeDockerRoutes', value: 
   saving.value = true
   try {
     const res = await instancesApi.patch(instance.value.id, { [field]: value })
-    instance.value = res.data
-  } catch (err: any) {
-    notify.error(err.response?.data?.message || 'Failed to update setting')
+    instance.value = { ...res.data, routes: res.data.routes ?? instance.value.routes, middlewares: res.data.middlewares ?? instance.value.middlewares }
+  } catch (err) {
+    notify.error(apiErrorMessage(err, 'Failed to update setting'))
   } finally {
     saving.value = false
   }
@@ -731,8 +575,8 @@ async function triggerSync() {
     dockerStatus.value = statusRes.data
     instance.value = instRes.data
     notify.success('Docker sync complete')
-  } catch (err: any) {
-    notify.error(err.response?.data?.message || 'Docker sync failed')
+  } catch (err) {
+    notify.error(apiErrorMessage(err, 'Docker sync failed'))
   } finally {
     syncing.value = false
   }
@@ -746,27 +590,38 @@ async function loadInstance() {
     instance.value = res.data
 
     if (instance.value?.builtIn) {
+      tab.value = 'overview'
       try {
-        const statusRes = await dockerApi.status()
-        dockerStatus.value = statusRes.data
+        dockerStatus.value = (await dockerApi.status()).data
       } catch {
         // Docker status not available
       }
     }
 
-    if (instance.value && !instance.value.builtIn && instance.value.enableMetrics) {
-      fetchMetrics()
-    }
-
-    repositoriesApi.list().then(res => { repositories.value = res.data }).catch(() => {})
-  } catch (err: any) {
-    loadError.value = err.response?.data?.message || 'Could not load instance'
+    repositoriesApi.list().then((r) => { repositories.value = r.data }).catch(() => {})
+  } catch (err) {
+    loadError.value = apiErrorMessage(err, 'Could not load instance')
   } finally {
     loading.value = false
   }
 }
 
+// Live updates: reload outcomes refresh the reload status; config changes
+// for this instance refresh its routes, middlewares and compatibility.
+const unsubscribe = events.subscribe((evt) => {
+  if (evt.instanceId !== numericId.value) return
+  if (RELOAD_EVENT_TYPES.includes(evt.type)) {
+    refreshInstance()
+    return
+  }
+  if (['route', 'middleware'].includes(evt.resource) || evt.type === 'config_imported' || evt.type === 'config_synced_from_repo' || evt.type === 'config_copied') {
+    refreshInstance()
+    configVersion.value++
+  }
+})
+
 onMounted(loadInstance)
+onUnmounted(unsubscribe)
 </script>
 
 <style scoped>
@@ -775,7 +630,7 @@ onMounted(loadInstance)
   display: flex;
   align-items: center;
   gap: 12px;
-  margin-bottom: 28px;
+  margin-bottom: 20px;
   flex-wrap: wrap;
 }
 
@@ -802,6 +657,15 @@ onMounted(loadInstance)
   align-items: center;
   gap: 8px;
   margin-left: auto;
+  flex-wrap: wrap;
+}
+
+.tab-off {
+  margin-left: 6px;
+  font-size: 10px;
+  font-weight: 600;
+  text-transform: uppercase;
+  color: var(--text-muted);
 }
 
 /* ─── Grid Layout ─── */
@@ -812,19 +676,15 @@ onMounted(loadInstance)
   align-items: start;
 }
 
-.detail-sidebar {
-  display: flex;
-  flex-direction: column;
-  gap: 24px;
-}
-
+.detail-sidebar,
 .detail-main {
   display: flex;
   flex-direction: column;
   gap: 24px;
+  min-width: 0;
 }
 
-@media (max-width: 768px) {
+@media (max-width: 900px) {
   .detail-grid {
     grid-template-columns: 1fr;
   }
@@ -851,6 +711,11 @@ onMounted(loadInstance)
   align-items: center;
 }
 
+.dd-wrap {
+  word-break: break-all;
+  font-size: 13px !important;
+}
+
 .tags-list {
   display: flex;
   flex-wrap: wrap;
@@ -867,7 +732,11 @@ onMounted(loadInstance)
 .last-seen-text {
   margin-left: 8px;
   font-size: 12px;
+  font-weight: 400;
   color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* ─── Route / Middleware List ─── */
@@ -917,135 +786,6 @@ onMounted(loadInstance)
   display: flex;
   align-items: center;
   gap: 6px;
-}
-
-/* ─── Metrics ─── */
-.metrics-summary {
-  display: flex;
-  gap: 24px;
-  flex-wrap: wrap;
-  margin-bottom: 24px;
-}
-
-.metric-stat {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 100px;
-}
-
-.metric-value {
-  font-size: 22px;
-  font-weight: 700;
-  color: var(--text-primary);
-  letter-spacing: -0.02em;
-}
-
-.metric-label {
-  font-size: 12px;
-  color: var(--text-muted);
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-}
-
-.metric-danger {
-  color: var(--color-danger, #ef4444);
-}
-
-.metrics-table-wrap {
-  overflow-x: auto;
-}
-
-.metrics-table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: 13px;
-}
-
-.metrics-table th {
-  text-align: left;
-  padding: 8px 12px;
-  font-size: 11px;
-  font-weight: 600;
-  color: var(--text-muted);
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-  border-bottom: 1px solid var(--border-primary);
-}
-
-.metrics-table td {
-  padding: 10px 12px;
-  color: var(--text-primary);
-  border-bottom: 1px solid var(--border-primary);
-}
-
-.metrics-table tbody tr:last-child td {
-  border-bottom: none;
-}
-
-.metrics-table .text-right {
-  text-align: right;
-}
-
-.metrics-table .text-mono {
-  font-family: var(--font-mono, monospace);
-  font-size: 12px;
-}
-
-/* ─── Modal Form ─── */
-.modal-body {
-  padding: 20px 24px;
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-}
-
-.modal-footer {
-  display: flex;
-  justify-content: flex-end;
-  gap: 8px;
-  padding: 16px 24px;
-  border-top: 1px solid var(--border-primary);
-}
-
-.form-grid {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 16px;
-}
-
-.form-section-divider {
-  padding-top: 8px;
-  border-top: 1px solid var(--border-secondary);
-}
-
-.form-section-title {
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--text-muted);
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-}
-
-.form-label-inline {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  cursor: pointer;
-}
-
-.form-checkbox {
-  width: 16px;
-  height: 16px;
-  accent-color: var(--primary-600);
-  cursor: pointer;
-}
-
-.form-hint {
-  display: block;
-  font-size: 11px;
-  color: var(--text-muted);
-  margin-top: 2px;
 }
 
 /* ─── Error Page ─── */

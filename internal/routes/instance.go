@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/jkaninda/goma-admin/internal/dto"
+	"github.com/jkaninda/goma-admin/internal/middlewares"
 	"github.com/jkaninda/goma-admin/internal/models"
 	"github.com/jkaninda/goma-admin/internal/repository"
 	"github.com/jkaninda/goma-admin/internal/services"
@@ -15,6 +16,10 @@ import (
 func (r *Router) instanceRoutes() []okapi.RouteDefinition {
 	group := r.group.Group("/instances").WithTags([]string{"Instances"})
 	group.Use(r.auth.JWT.Middleware)
+	// Reading is open to every role; changing what a gateway serves needs the
+	// user role, and managing instances themselves needs admin.
+	asUser := []okapi.Middleware{middlewares.RequireRole(models.RoleUser)}
+	asAdmin := []okapi.Middleware{middlewares.RequireRole(models.RoleAdmin)}
 
 	return []okapi.RouteDefinition{
 		{
@@ -24,21 +29,80 @@ func (r *Router) instanceRoutes() []okapi.RouteDefinition {
 			Options: []okapi.RouteOption{okapi.DocBearerAuth(), okapi.DocPathParam("id", "integer", "Instance ID")},
 		},
 		{
+			Path: "/:id/reload", Method: http.MethodPost, Group: group,
+			Middlewares: asUser,
+			Handler:     reloader.Reload,
+			Summary:     "Ask the gateway to reload its providers now",
+			Options: []okapi.RouteOption{okapi.DocBearerAuth(), okapi.DocPathParam("id", "integer", "Instance ID"),
+				okapi.DocResponse(200, services.ReloadResult{})},
+		},
+		{
+			Path: "/:id/route-health", Method: http.MethodGet, Group: group,
+			Handler: routeHealthService.Get,
+			Summary: "Live per-route health from the gateway (/healthz/routes)",
+			Options: []okapi.RouteOption{okapi.DocBearerAuth(), okapi.DocPathParam("id", "integer", "Instance ID"),
+				okapi.DocResponse(200, services.RouteHealth{})},
+		},
+		{
+			Path: "/:id/gateway-config", Method: http.MethodGet, Group: group,
+			Handler: gatewayConfigService.Get,
+			Summary: "Get the instance's gateway-level config (goma.yml), or a starter template",
+			Options: []okapi.RouteOption{okapi.DocBearerAuth(), okapi.DocPathParam("id", "integer", "Instance ID"),
+				okapi.DocResponse(200, services.GatewayConfigResponse{})},
+		},
+		{
+			Path: "/:id/gateway-config", Method: http.MethodPut, Group: group,
+			Middlewares: asAdmin,
+			Handler:     okapi.H(gatewayConfigService.Update),
+			Summary:     "Validate and store the instance's gateway-level config",
+			Request:     &services.UpdateGatewayConfigRq{},
+			Options:     []okapi.RouteOption{okapi.DocBearerAuth(), okapi.DocResponse(200, services.GatewayConfigResponse{})},
+		},
+		{
+			Path: "/:id/gateway-config", Method: http.MethodDelete, Group: group,
+			Middlewares: asAdmin,
+			Handler:     gatewayConfigService.Reset,
+			Summary:     "Remove the stored gateway-level config",
+			Options:     []okapi.RouteOption{okapi.DocBearerAuth(), okapi.DocPathParam("id", "integer", "Instance ID"), okapi.DocResponse(204, nil)},
+		},
+		{
+			Path: "/:id/gateway-config/template", Method: http.MethodGet, Group: group,
+			Handler: gatewayConfigService.Template,
+			Summary: "Starter goma.yml generated from the instance settings",
+			Options: []okapi.RouteOption{okapi.DocBearerAuth(), okapi.DocPathParam("id", "integer", "Instance ID"),
+				okapi.DocResponse(200, services.GatewayConfigResponse{})},
+		},
+		{
+			Path: "/:id/gateway-config/download", Method: http.MethodGet, Group: group,
+			Handler: gatewayConfigService.Download,
+			Summary: "Download goma.yml for the instance",
+			Options: []okapi.RouteOption{okapi.DocBearerAuth(), okapi.DocPathParam("id", "integer", "Instance ID")},
+		},
+		{
+			Path: "/:id/compatibility", Method: http.MethodGet, Group: group,
+			Handler: instanceConfigService.Compatibility,
+			Summary: "Check the instance's routes and middlewares against Goma Gateway 1.x",
+			Options: []okapi.RouteOption{okapi.DocBearerAuth(), okapi.DocPathParam("id", "integer", "Instance ID"), okapi.DocResponse(200, dto.CompatibilityReport{})},
+		},
+		{
 			Path: "/:id/sync-repo", Method: http.MethodPost, Group: group,
-			Handler: instanceConfigService.SyncFromRepo,
-			Summary: "Sync routes and middlewares from linked git repository",
-			Options: []okapi.RouteOption{okapi.DocBearerAuth(), okapi.DocPathParam("id", "integer", "Instance ID"), okapi.DocResponse(200, dto.ImportResult{})},
+			Middlewares: asUser,
+			Handler:     instanceConfigService.SyncFromRepo,
+			Summary:     "Sync routes and middlewares from linked git repository",
+			Options:     []okapi.RouteOption{okapi.DocBearerAuth(), okapi.DocPathParam("id", "integer", "Instance ID"), okapi.DocResponse(200, dto.ImportResult{})},
 		},
 		{
 			Path: "/:id/import", Method: http.MethodPost, Group: group,
-			Handler: instanceConfigService.Import,
-			Summary: "Import routes and middlewares from YAML into instance",
-			Options: []okapi.RouteOption{okapi.DocBearerAuth(), okapi.DocPathParam("id", "integer", "Instance ID"), okapi.DocResponse(200, dto.ImportResult{})},
+			Middlewares: asUser,
+			Handler:     instanceConfigService.Import,
+			Summary:     "Import routes and middlewares from YAML into instance",
+			Options:     []okapi.RouteOption{okapi.DocBearerAuth(), okapi.DocPathParam("id", "integer", "Instance ID"), okapi.DocResponse(200, dto.ImportResult{})},
 		},
 		{
 			Path: "/:id/copy-to/:targetId", Method: http.MethodPost, Group: group,
-			Handler: instanceConfigService.CopyTo,
-			Summary: "Copy routes and middlewares from one instance to another",
+			Middlewares: asUser,
+			Handler:     instanceConfigService.CopyTo,
+			Summary:     "Copy routes and middlewares from one instance to another",
 			Options: []okapi.RouteOption{
 				okapi.DocBearerAuth(),
 				okapi.DocPathParam("id", "integer", "Source instance ID"),
@@ -67,11 +131,12 @@ func (r *Router) instanceRoutes() []okapi.RouteDefinition {
 		},
 		{
 			Path: "", Method: http.MethodPost, Group: group,
-			Handler:  okapi.H(instanceService.Create),
-			Summary:  "Create instance",
-			Request:  &dto.CreateInstanceRq{},
-			Response: &models.Instance{},
-			Options:  []okapi.RouteOption{okapi.DocBearerAuth()},
+			Middlewares: asAdmin,
+			Handler:     okapi.H(instanceService.Create),
+			Summary:     "Create instance",
+			Request:     &dto.CreateInstanceRq{},
+			Response:    &models.Instance{},
+			Options:     []okapi.RouteOption{okapi.DocBearerAuth()},
 		},
 		{
 			Path: "/:id", Method: http.MethodGet, Group: group,
@@ -83,32 +148,36 @@ func (r *Router) instanceRoutes() []okapi.RouteDefinition {
 		},
 		{
 			Path: "/:id", Method: http.MethodPut, Group: group,
-			Handler:  okapi.H(instanceService.Update),
-			Summary:  "Update instance",
-			Request:  &dto.UpdateInstanceRq{},
-			Response: &models.Instance{},
-			Options:  []okapi.RouteOption{okapi.DocBearerAuth()},
+			Middlewares: asAdmin,
+			Handler:     okapi.H(instanceService.Update),
+			Summary:     "Update instance",
+			Request:     &dto.UpdateInstanceRq{},
+			Response:    &models.Instance{},
+			Options:     []okapi.RouteOption{okapi.DocBearerAuth()},
 		},
 		{
 			Path: "/:id", Method: http.MethodPatch, Group: group,
-			Handler:  okapi.H(instanceService.Patch),
-			Summary:  "Patch instance settings",
-			Request:  &dto.PatchInstanceRq{},
-			Response: &models.Instance{},
-			Options:  []okapi.RouteOption{okapi.DocBearerAuth()},
+			Middlewares: asAdmin,
+			Handler:     okapi.H(instanceService.Patch),
+			Summary:     "Patch instance settings",
+			Request:     &dto.PatchInstanceRq{},
+			Response:    &models.Instance{},
+			Options:     []okapi.RouteOption{okapi.DocBearerAuth()},
 		},
 		{
 			Path: "/:id", Method: http.MethodDelete, Group: group,
-			Handler: okapi.H(instanceService.Delete),
-			Summary: "Delete instance",
-			Request: &dto.InstanceByIDRq{},
-			Options: []okapi.RouteOption{okapi.DocBearerAuth(), okapi.DocResponse(204, nil)},
+			Middlewares: asAdmin,
+			Handler:     okapi.H(instanceService.Delete),
+			Summary:     "Delete instance",
+			Request:     &dto.InstanceByIDRq{},
+			Options:     []okapi.RouteOption{okapi.DocBearerAuth(), okapi.DocResponse(204, nil)},
 		},
 		{
 			Path: "/:id/check-health", Method: http.MethodPost, Group: group,
-			Handler: r.checkInstanceHealth,
-			Summary: "Check health of a specific instance",
-			Options: []okapi.RouteOption{okapi.DocBearerAuth(), okapi.DocPathParam("id", "integer", "Instance ID")},
+			Middlewares: asUser,
+			Handler:     r.checkInstanceHealth,
+			Summary:     "Check health of a specific instance",
+			Options:     []okapi.RouteOption{okapi.DocBearerAuth(), okapi.DocPathParam("id", "integer", "Instance ID")},
 		},
 	}
 }

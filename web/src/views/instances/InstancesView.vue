@@ -2,7 +2,7 @@
   <div>
     <div class="page-header">
       <h1>Instances</h1>
-      <button class="btn btn-primary" @click="showCreate = true">
+      <button class="btn btn-primary" :disabled="!auth.isAdmin" :title="auth.isAdmin ? '' : 'Needs the admin role'" @click="showCreate = true">
         <svg width="16" height="16" fill="none" stroke="currentColor" viewBox="0 0 24 24">
           <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4" />
         </svg>
@@ -23,7 +23,8 @@
         </svg>
         <h3>No instances</h3>
         <p>Get started by creating a new gateway instance.</p>
-        <button class="btn btn-primary" @click="showCreate = true">Create Instance</button>
+        <button class="btn btn-primary" :disabled="!auth.isAdmin" @click="showCreate = true">Create Instance</button>
+        <p v-if="!auth.isAdmin" class="text-muted text-sm">Creating instances needs the admin role.</p>
       </div>
     </div>
 
@@ -49,6 +50,7 @@
                 <th>Environment</th>
                 <th>Endpoint</th>
                 <th>Status</th>
+                <th>Reload</th>
                 <th>Routes</th>
                 <th>Middlewares</th>
                 <th class="text-right">Actions</th>
@@ -72,6 +74,15 @@
                   <span :class="['badge', statusBadge(inst.status)]">{{ inst.status }}</span>
                 </td>
                 <td>
+                  <span v-if="!inst.reloadEnabled" class="text-muted text-sm">off</span>
+                  <span
+                    v-else-if="inst.lastReloadStatus"
+                    :class="['badge', inst.lastReloadStatus === 'ok' ? 'badge-success' : 'badge-danger']"
+                    :title="inst.lastReloadMessage || ''"
+                  >{{ inst.lastReloadStatus === 'ok' ? 'ok' : 'failed' }} · {{ relativeTime(inst.lastReloadAt) }}</span>
+                  <span v-else class="badge badge-neutral">pending</span>
+                </td>
+                <td>
                   <span class="count-badge">{{ inst.routes?.length || 0 }}</span>
                 </td>
                 <td>
@@ -79,13 +90,13 @@
                 </td>
                 <td class="text-right">
                   <div style="display: flex; gap: 6px; justify-content: flex-end">
-                    <button class="btn btn-secondary btn-sm" @click.stop="editInstance(inst)">Edit</button>
-                    <button v-if="!inst.builtIn" class="btn btn-danger btn-sm" @click.stop="deleteInstance(inst)">Delete</button>
+                    <button v-if="auth.isAdmin" class="btn btn-secondary btn-sm" @click.stop="editInstance(inst)">Edit</button>
+                    <button v-if="auth.isAdmin && !inst.builtIn" class="btn btn-danger btn-sm" @click.stop="deleteInstance(inst)">Delete</button>
                   </div>
                 </td>
               </tr>
               <tr v-if="filteredInstances.length === 0">
-                <td colspan="7" class="text-center text-muted" style="padding: 32px">No matching instances</td>
+                <td colspan="8" class="text-center text-muted" style="padding: 32px">No matching instances</td>
               </tr>
             </tbody>
           </table>
@@ -93,210 +104,52 @@
       </div>
     </template>
 
-    <!-- Create/Edit Modal -->
-    <Teleport to="body">
-      <div v-if="showCreate || !!editing" class="modal-overlay" @click.self="closeModal">
-        <div class="modal">
-          <div class="modal-header">
-            <h3>{{ editing ? 'Edit Instance' : 'New Instance' }}</h3>
-            <button class="btn-ghost btn-icon" @click="closeModal">
-              <svg width="18" height="18" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12" />
-              </svg>
-            </button>
-          </div>
-          <form @submit.prevent="handleSubmit">
-            <div class="modal-body">
-              <div class="form-group">
-                <label class="form-label" for="inst-name">Name</label>
-                <input id="inst-name" v-model="form.name" class="form-input" required placeholder="my-gateway" :disabled="editing?.builtIn" />
-              </div>
-              <div class="form-grid">
-                <div class="form-group">
-                  <label class="form-label" for="inst-env">Environment</label>
-                  <select id="inst-env" v-model="form.environment" class="form-select">
-                    <option value="development">Development</option>
-                    <option value="staging">Staging</option>
-                    <option value="production">Production</option>
-                    <option value="testing">Testing</option>
-                  </select>
-                </div>
-                <div class="form-group">
-                  <label class="form-label" for="inst-region">Region</label>
-                  <input id="inst-region" v-model="form.region" class="form-input" placeholder="us-east-1" />
-                </div>
-              </div>
-              <div class="form-group">
-                <label class="form-label" for="inst-endpoint">Endpoint</label>
-                <input id="inst-endpoint" v-model="form.endpoint" class="form-input" required placeholder="https://gateway.example.com" />
-              </div>
-              <div class="form-group">
-                <label class="form-label" for="inst-desc">Description</label>
-                <input id="inst-desc" v-model="form.description" class="form-input" placeholder="Optional description" />
-              </div>
-
-              <!-- Metrics Section -->
-              <div class="form-section-divider">
-                <span class="form-section-title">Metrics</span>
-              </div>
-              <div class="form-group">
-                <label class="form-label form-label-inline" for="inst-enable-metrics">
-                  <input id="inst-enable-metrics" type="checkbox" v-model="form.enableMetrics" class="form-checkbox" />
-                  Enable Metrics
-                </label>
-                <span class="form-hint">Fetch Prometheus metrics from this instance</span>
-              </div>
-              <template v-if="form.enableMetrics">
-                <div class="form-group">
-                  <label class="form-label" for="inst-metrics-endpoint">Metrics Endpoint</label>
-                  <input id="inst-metrics-endpoint" v-model="form.metricsEndpoint" class="form-input" placeholder="Defaults to endpoint/metrics" />
-                  <span class="form-hint">Leave empty to use {endpoint}/metrics</span>
-                </div>
-                <div class="form-grid">
-                  <div class="form-group">
-                    <label class="form-label" for="inst-metrics-auth-type">Auth Type</label>
-                    <select id="inst-metrics-auth-type" v-model="form.metricsAuthType" class="form-select">
-                      <option value="">None</option>
-                      <option value="basic">Basic Auth</option>
-                      <option value="bearer">Bearer Token</option>
-                      <option value="header">Custom Header</option>
-                    </select>
-                  </div>
-                  <div v-if="form.metricsAuthType" class="form-group">
-                    <label class="form-label" for="inst-metrics-auth-value">Auth Value</label>
-                    <input
-                      id="inst-metrics-auth-value"
-                      v-model="form.metricsAuthValue"
-                      class="form-input"
-                      type="password"
-                      :placeholder="editing?.hasMetricsAuth ? '••••••• (leave empty to keep)' : (form.metricsAuthType === 'basic' ? 'user:password' : 'token')"
-                    />
-                  </div>
-                </div>
-              </template>
-
-              <!-- Repository Section -->
-              <div class="form-section-divider">
-                <span class="form-section-title">Git Repository</span>
-              </div>
-              <div class="form-group">
-                <label class="form-label" for="inst-repo">Repository</label>
-                <select id="inst-repo" v-model="form.repositoryId" class="form-select">
-                  <option :value="null">None</option>
-                  <option v-for="r in repositories" :key="r.id" :value="r.id">{{ r.name }} ({{ r.branch }})</option>
-                </select>
-              </div>
-              <template v-if="form.repositoryId">
-                <div class="form-group">
-                  <label class="form-label" for="inst-repo-path">Config Path</label>
-                  <input id="inst-repo-path" v-model="form.repositoryPath" class="form-input" placeholder="e.g. production/gateway-1" />
-                  <span class="form-hint">Path within the repository where YAML configs are stored</span>
-                </div>
-                <div class="form-group">
-                  <label class="form-label form-label-inline" for="inst-auto-sync">
-                    <input id="inst-auto-sync" type="checkbox" v-model="form.autoSync" class="form-checkbox" />
-                    Auto-sync on push
-                  </label>
-                  <span class="form-hint">Automatically import configs when the repository receives a push</span>
-                </div>
-              </template>
-            </div>
-            <div class="modal-footer">
-              <button type="button" class="btn btn-secondary" @click="closeModal">Cancel</button>
-              <button type="submit" class="btn btn-primary" :disabled="saving">
-                {{ saving ? 'Saving...' : (editing ? 'Update' : 'Create') }}
-              </button>
-            </div>
-          </form>
-        </div>
-      </div>
-    </Teleport>
+    <InstanceFormModal
+      :show="showCreate || !!editing"
+      :instance="editing"
+      :repositories="repositories"
+      @close="closeModal"
+      @saved="onSaved"
+    />
   </div>
 </template>
 
 <script setup lang="ts">
-import { ref, reactive, computed, onMounted } from 'vue'
-import { instancesApi, type Instance, type InstanceCreateRequest } from '@/api/instances'
+import { ref, computed, onMounted, onUnmounted } from 'vue'
+import { instancesApi, type Instance } from '@/api/instances'
 import { repositoriesApi, type Repository } from '@/api/repositories'
+import { apiErrorMessage } from '@/api/errors'
 import { useConfirm } from '@/composables/useConfirm'
+import { useAuthStore } from '@/stores/auth'
+import { useNotificationStore } from '@/stores/notification'
+import { relativeTime } from '@/utils/format'
+import InstanceFormModal from '@/components/InstanceFormModal.vue'
+import { useEventsStore } from '@/stores/events'
+import { RELOAD_EVENT_TYPES } from '@/api/events'
 
 const { confirm } = useConfirm()
+const auth = useAuthStore()
+const notify = useNotificationStore()
 
 const loading = ref(true)
-const saving = ref(false)
 const instances = ref<Instance[]>([])
 const search = ref('')
 const showCreate = ref(false)
 const editing = ref<Instance | null>(null)
 const repositories = ref<Repository[]>([])
 
-const form = reactive<InstanceCreateRequest>({
-  name: '',
-  environment: 'development',
-  description: '',
-  endpoint: '',
-  region: '',
-  enableMetrics: false,
-  metricsEndpoint: '',
-  metricsAuthType: '',
-  metricsAuthValue: '',
-  repositoryId: null as number | null,
-  repositoryPath: '',
-  autoSync: false,
-})
-
-function resetForm() {
-  form.name = ''
-  form.environment = 'development'
-  form.description = ''
-  form.endpoint = ''
-  form.region = ''
-  form.enableMetrics = false
-  form.metricsEndpoint = ''
-  form.metricsAuthType = ''
-  form.metricsAuthValue = ''
-  form.repositoryId = null
-  form.repositoryPath = ''
-  form.autoSync = false
-}
-
 function closeModal() {
   showCreate.value = false
   editing.value = null
-  resetForm()
 }
 
 function editInstance(inst: Instance) {
   editing.value = inst
-  form.name = inst.name
-  form.environment = inst.environment
-  form.description = inst.description
-  form.endpoint = inst.endpoint
-  form.region = inst.region
-  form.enableMetrics = inst.enableMetrics
-  form.metricsEndpoint = inst.metricsEndpoint || ''
-  form.metricsAuthType = inst.metricsAuthType || ''
-  form.metricsAuthValue = ''
-  form.repositoryId = inst.repositoryId || null
-  form.repositoryPath = inst.repositoryPath || ''
-  form.autoSync = inst.autoSync
 }
 
-async function handleSubmit() {
-  saving.value = true
-  try {
-    if (editing.value) {
-      await instancesApi.update(editing.value.id, form)
-    } else {
-      await instancesApi.create(form)
-    }
-    closeModal()
-    await fetchInstances()
-  } catch {
-    // handle error
-  } finally {
-    saving.value = false
-  }
+async function onSaved() {
+  closeModal()
+  await fetchInstances()
 }
 
 async function deleteInstance(inst: Instance) {
@@ -309,9 +162,10 @@ async function deleteInstance(inst: Instance) {
   if (!confirmed) return
   try {
     await instancesApi.delete(inst.id)
+    notify.success('Instance deleted')
     await fetchInstances()
-  } catch {
-    // handle error
+  } catch (err) {
+    notify.error(apiErrorMessage(err, 'Failed to delete instance'))
   }
 }
 
@@ -354,6 +208,20 @@ function envBadge(env: string): string {
   }
   return map[env] || 'badge-neutral'
 }
+
+// Keep each row's reload status current as reloads happen.
+const events = useEventsStore()
+const unsubscribe = events.subscribe(async (evt) => {
+  if (!RELOAD_EVENT_TYPES.includes(evt.type) || !evt.instanceId) return
+  try {
+    const res = await instancesApi.get(evt.instanceId)
+    const i = instances.value.findIndex((x) => x.id === evt.instanceId)
+    if (i !== -1) instances.value[i] = res.data
+  } catch {
+    // the next list load catches up
+  }
+})
+onUnmounted(unsubscribe)
 
 onMounted(() => {
   fetchInstances()
@@ -407,38 +275,4 @@ onMounted(() => {
   color: var(--text-secondary);
 }
 
-.form-section-divider {
-  padding-top: 8px;
-  margin-bottom: -4px;
-  border-top: 1px solid var(--border-secondary);
-}
-
-.form-section-title {
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--text-muted);
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-}
-
-.form-label-inline {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  cursor: pointer;
-}
-
-.form-checkbox {
-  width: 16px;
-  height: 16px;
-  accent-color: var(--primary-600);
-  cursor: pointer;
-}
-
-.form-hint {
-  display: block;
-  font-size: 11px;
-  color: var(--text-muted);
-  margin-top: 2px;
-}
 </style>

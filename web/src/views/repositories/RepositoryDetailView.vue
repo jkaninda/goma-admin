@@ -13,12 +13,16 @@
         </router-link>
         <h1>{{ repo.name }}</h1>
         <span :class="['badge', statusBadge(repo.status)]">{{ repo.status }}</span>
-        <button class="btn btn-secondary btn-sm" :disabled="syncing" @click="syncRepo" style="margin-left: auto;">
-          {{ syncing ? 'Syncing...' : 'Sync Now' }}
-        </button>
+        <div class="header-actions">
+          <button class="btn btn-secondary btn-sm" :disabled="syncing || !auth.canWrite" @click="syncRepo">
+            {{ syncing ? 'Syncing...' : 'Sync Now' }}
+          </button>
+          <button v-if="auth.isAdmin" class="btn btn-secondary btn-sm" @click="showEdit = true">Edit</button>
+        </div>
       </div>
 
       <div class="detail-grid">
+        <div class="detail-col">
         <!-- Details Card -->
         <div class="card">
           <div class="card-header"><h2>Details</h2></div>
@@ -34,7 +38,14 @@
               </div>
               <div class="detail-item">
                 <dt>Authentication</dt>
-                <dd>{{ repo.authType || 'None' }}{{ repo.hasAuth ? ' (configured)' : '' }}</dd>
+                <dd>{{ authLabel }}{{ repo.hasAuth ? ' (configured)' : '' }}</dd>
+              </div>
+              <div v-if="repo.authType === 'ssh'" class="detail-item">
+                <dt>known_hosts</dt>
+                <dd>
+                  <pre v-if="repo.knownHosts" class="known-hosts">{{ repo.knownHosts }}</pre>
+                  <span v-else class="text-danger">Missing: SSH sync fails until known_hosts is set.</span>
+                </dd>
               </div>
               <div v-if="repo.lastCommit" class="detail-item">
                 <dt>Last Commit</dt>
@@ -48,14 +59,11 @@
                 <dt>Error</dt>
                 <dd class="text-danger">{{ repo.statusMessage }}</dd>
               </div>
-              <div class="detail-item">
-                <dt>Webhook URL</dt>
-                <dd class="text-mono" style="font-size: 12px; word-break: break-all;">
-                  {{ webhookUrl }}
-                </dd>
-              </div>
             </dl>
           </div>
+        </div>
+
+        <RepositoryWebhookCard :repository="repo" />
         </div>
 
         <!-- File Browser Card -->
@@ -108,6 +116,8 @@
           </div>
         </div>
       </div>
+
+      <RepositoryFormModal :show="showEdit" :repository="repo" @close="showEdit = false" @saved="onSaved" />
     </div>
   </div>
 </template>
@@ -115,20 +125,33 @@
 <script setup lang="ts">
 import { ref, computed, onMounted } from 'vue'
 import { repositoriesApi, type Repository, type BrowseEntry } from '@/api/repositories'
+import { apiErrorMessage } from '@/api/errors'
+import { useAuthStore } from '@/stores/auth'
+import { useNotificationStore } from '@/stores/notification'
+import RepositoryFormModal from '@/components/RepositoryFormModal.vue'
+import RepositoryWebhookCard from '@/components/RepositoryWebhookCard.vue'
 
 const props = defineProps<{ id: string }>()
 
+const auth = useAuthStore()
+const notify = useNotificationStore()
 const loading = ref(true)
 const syncing = ref(false)
 const browseLoading = ref(false)
+const showEdit = ref(false)
 const repo = ref<Repository | null>(null)
 const entries = ref<BrowseEntry[]>([])
 const currentPath = ref('')
 
-const webhookUrl = computed(() => {
-  if (!repo.value) return ''
-  return `${window.location.origin}/api/v1/repositories/${repo.value.id}/webhook`
+const authLabel = computed(() => {
+  const labels: Record<string, string> = { token: 'Personal access token', basic: 'Basic auth', ssh: 'SSH key' }
+  return labels[repo.value?.authType || ''] || 'None'
 })
+
+function onSaved(updated: Repository) {
+  repo.value = updated
+  showEdit.value = false
+}
 
 const pathSegments = computed(() => {
   if (!currentPath.value) return []
@@ -172,8 +195,14 @@ async function syncRepo() {
     const res = await repositoriesApi.get(repo.value.id)
     repo.value = res.data
     await browseTo(currentPath.value)
-  } catch {
-    // handle error
+    notify.success('Repository synced')
+  } catch (err) {
+    notify.error(apiErrorMessage(err, 'Sync failed', 'user'))
+    try {
+      repo.value = (await repositoriesApi.get(repo.value.id)).data
+    } catch {
+      // keep the current view
+    }
   } finally {
     syncing.value = false
   }
@@ -181,13 +210,13 @@ async function syncRepo() {
 
 onMounted(async () => {
   try {
-    const res = await repositoriesApi.get(props.id)
+    const res = await repositoriesApi.get(Number(props.id))
     repo.value = res.data
     if (repo.value?.status === 'synced') {
       await browseTo('')
     }
-  } catch {
-    // handle error
+  } catch (err) {
+    notify.error(apiErrorMessage(err, 'Failed to load repository'))
   } finally {
     loading.value = false
   }
@@ -215,10 +244,39 @@ onMounted(async () => {
 }
 .back-link:hover { color: var(--text-secondary); }
 
+.header-actions {
+  display: flex;
+  gap: 8px;
+  margin-left: auto;
+}
+
 .detail-grid {
   display: grid;
-  grid-template-columns: 1fr 2fr;
+  grid-template-columns: 1fr 1fr;
   gap: 24px;
+  align-items: start;
+}
+
+.detail-col {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+  min-width: 0;
+}
+
+.known-hosts {
+  font-family: 'JetBrains Mono', 'Fira Code', monospace;
+  font-size: 11px;
+  font-weight: 400;
+  white-space: pre-wrap;
+  word-break: break-all;
+  color: var(--text-secondary);
+  background: var(--bg-tertiary);
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  width: 100%;
+  max-height: 120px;
+  overflow: auto;
 }
 @media (max-width: 768px) {
   .detail-grid { grid-template-columns: 1fr; }

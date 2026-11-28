@@ -61,8 +61,10 @@ func main() {
 		OnStarted: func() {
 			logger.Info("Server started successfully", "version", config.Version, "port", conf.Server.Port)
 
-			// Create the provider writer for persisting instance configs to disk
-			providerWriter := services.NewProviderWriter(conf.ProvidersDir, conf.Database.DB)
+			// Background jobs share the router's services: one provider writer
+			// (one hash cache, and it triggers gateway reloads), one event bus.
+			shared := route.Shared()
+			providerWriter := shared.Writer
 
 			// Reconcile: write all instance configs to disk on startup
 			go func() {
@@ -102,12 +104,18 @@ func main() {
 				}()
 			}
 
+			// Sample gateway metrics for the history charts
+			if conf.MetricsHistory.Enabled {
+				go func() {
+					if err := shared.MetricsSampler.Start(healthCtx); err != nil && healthCtx.Err() == nil {
+						logger.Error("Metrics sampler stopped", "error", err)
+					}
+				}()
+			}
+
 			// Start repo syncer in background if enabled
 			if conf.RepoSync.Enabled {
-				gitSvc := services.NewGitService(conf.ProvidersDir + "/git-provider")
-				configSvc := services.NewInstanceConfigService(conf.Database.DB, providerWriter, nil)
-				configSvc.SetGitService(gitSvc)
-				repoSyncer := services.NewRepoSyncer(conf.Database.DB, gitSvc, configSvc, conf.RepoSync.Interval)
+				repoSyncer := services.NewRepoSyncer(conf.Database.DB, shared.Git, shared.InstanceConfig, conf.RepoSync.Interval)
 				go func() {
 					if err := repoSyncer.Start(repoSyncCtx); err != nil && repoSyncCtx.Err() == nil {
 						logger.Error("Repo syncer stopped", "error", err)

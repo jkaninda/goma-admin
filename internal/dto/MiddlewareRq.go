@@ -32,4 +32,5 @@ type MiddlewareTypeInfo struct {
 	Name        string `json:"name" description:"Human-readable name"`
 	Description string `json:"description" description:"What this middleware does"`
 	Category    string `json:"category" description:"Category: auth, security, traffic, transform, performance, observability"`
+	AliasOf     string `json:"aliasOf,omitempty" description:"Canonical type when this is an alias the gateway also accepts"`
 }

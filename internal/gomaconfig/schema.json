@@ -1,0 +1,929 @@
+{
+  "config": {
+    "keys": {
+      "certManager": {
+        "keys": {
+          "acme": {
+            "keys": {
+              "challengeType": null,
+              "credentials": {
+                "keys": {
+                  "apiToken": null
+                }
+              },
+              "directoryUrl": null,
+              "dnsProvider": null,
+              "eab": {
+                "keys": {
+                  "hmacKey": null,
+                  "kid": null
+                }
+              },
+              "email": null,
+              "insecureSkipVerify": null,
+              "storageFile": null,
+              "termsAccepted": null
+            }
+          },
+          "defaultProvider": null,
+          "provider": null,
+          "providers": {
+            "open": true
+          },
+          "vault": {
+            "keys": {
+              "address": null,
+              "insecureSkipVerify": null,
+              "mount": null,
+              "namespace": null,
+              "role": null,
+              "storageFile": null,
+              "token": null,
+              "ttl": null
+            }
+          }
+        }
+      },
+      "gateway": {
+        "keys": {
+          "analytics": {
+            "keys": {
+              "enabled": null,
+              "gatewayId": null,
+              "maxLen": null,
+              "sample": null,
+              "stream": null
+            }
+          },
+          "debug": null,
+          "defaults": {
+            "keys": {
+              "middlewares": null
+            }
+          },
+          "entryPoints": {
+            "keys": {
+              "passThrough": {
+                "keys": {
+                  "address": null,
+                  "forwards": {
+                    "items": {
+                      "keys": {
+                        "port": null,
+                        "protocol": null,
+                        "target": null
+                      }
+                    }
+                  }
+                }
+              },
+              "web": {
+                "keys": {
+                  "address": null,
+                  "forwards": {
+                    "items": {
+                      "keys": {
+                        "port": null,
+                        "protocol": null,
+                        "target": null
+                      }
+                    }
+                  }
+                }
+              },
+              "webSecure": {
+                "keys": {
+                  "address": null,
+                  "forwards": {
+                    "items": {
+                      "keys": {
+                        "port": null,
+                        "protocol": null,
+                        "target": null
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "extraConfig": {
+            "keys": {
+              "directory": null,
+              "watch": null
+            }
+          },
+          "geoip": {
+            "keys": {
+              "countryHeader": null,
+              "database": null,
+              "reloadInterval": null
+            }
+          },
+          "log": {
+            "keys": {
+              "filePath": null,
+              "format": null,
+              "level": null,
+              "maxAgeDays": null,
+              "maxBackups": null,
+              "maxSizeMB": null
+            }
+          },
+          "monitoring": {
+            "keys": {
+              "enableLiveness": null,
+              "enableMetrics": null,
+              "enableReadiness": null,
+              "enableRouteHealthCheck": null,
+              "host": null,
+              "includeRouteHealthErrors": null,
+              "metricsPath": null,
+              "middleware": {
+                "keys": {
+                  "metrics": null,
+                  "routeHealthCheck": null
+                }
+              },
+              "visitorTTL": null
+            }
+          },
+          "networking": {
+            "keys": {
+              "dnsCache": {
+                "keys": {
+                  "clearOnReload": null,
+                  "resolver": null,
+                  "ttl": null
+                }
+              },
+              "passiveHealthCheck": {
+                "keys": {
+                  "ejectFor": null,
+                  "enabled": null,
+                  "maxFails": null
+                }
+              },
+              "transport": {
+                "keys": {
+                  "disableCompression": null,
+                  "forceAttemptHTTP2": null,
+                  "idleConnTimeout": null,
+                  "insecureSkipVerify": null,
+                  "maxConnsPerHost": null,
+                  "maxIdleConns": null,
+                  "maxIdleConnsPerHost": null,
+                  "responseHeaderTimeout": null,
+                  "tlsHandshakeTimeout": null
+                }
+              }
+            }
+          },
+          "providers": {
+            "keys": {
+              "file": {
+                "keys": {
+                  "debounce": null,
+                  "directory": null,
+                  "enabled": null,
+                  "watch": null
+                }
+              },
+              "git": {
+                "keys": {
+                  "auth": {
+                    "keys": {
+                      "hostKey": null,
+                      "knownHostsPath": null,
+                      "password": null,
+                      "sshKeyData": null,
+                      "sshKeyPath": null,
+                      "token": null,
+                      "type": null,
+                      "username": null
+                    }
+                  },
+                  "branch": null,
+                  "cloneDir": null,
+                  "enabled": null,
+                  "interval": null,
+                  "path": null,
+                  "url": null
+                }
+              },
+              "http": {
+                "keys": {
+                  "cacheDir": null,
+                  "enabled": null,
+                  "endpoint": null,
+                  "headers": {
+                    "open": true
+                  },
+                  "insecureSkipVerify": null,
+                  "interval": null,
+                  "retryAttempts": null,
+                  "retryDelay": null,
+                  "timeout": null
+                }
+              },
+              "signing": {
+                "keys": {
+                  "publicKey": null,
+                  "publicKeyFile": null
+                }
+              }
+            }
+          },
+          "proxy": {
+            "keys": {
+              "enabled": null,
+              "ipHeaders": null,
+              "trustedProxies": null
+            }
+          },
+          "redis": {
+            "keys": {
+              "addr": null,
+              "db": null,
+              "flushOnStartup": null,
+              "password": null,
+              "tls": {
+                "keys": {
+                  "clientCa": null,
+                  "clientCert": null,
+                  "clientKey": null
+                }
+              }
+            }
+          },
+          "reload": {
+            "keys": {
+              "enabled": null,
+              "host": null,
+              "path": null,
+              "token": null
+            }
+          },
+          "routes": {
+            "items": {
+              "keys": {
+                "backends": {
+                  "items": {
+                    "keys": {
+                      "endpoint": null,
+                      "exclusive": null,
+                      "match": {
+                        "items": {
+                          "keys": {
+                            "name": null,
+                            "operator": null,
+                            "source": null,
+                            "value": null
+                          }
+                        }
+                      },
+                      "priority": null,
+                      "weight": null
+                    }
+                  }
+                },
+                "disableMetrics": null,
+                "enabled": null,
+                "healthCheck": {
+                  "keys": {
+                    "healthyStatuses": null,
+                    "interval": null,
+                    "path": null,
+                    "timeout": null
+                  }
+                },
+                "hosts": null,
+                "maintenance": {
+                  "keys": {
+                    "enabled": null,
+                    "html": null,
+                    "message": null,
+                    "statusCode": null
+                  }
+                },
+                "methods": null,
+                "middlewares": null,
+                "name": null,
+                "path": null,
+                "priority": null,
+                "rewrite": null,
+                "security": {
+                  "keys": {
+                    "enableExploitProtection": null,
+                    "forwardHostHeaders": null,
+                    "tls": {
+                      "keys": {
+                        "clientCert": null,
+                        "clientKey": null,
+                        "insecureSkipVerify": null,
+                        "rootCAs": null
+                      }
+                    }
+                  }
+                },
+                "target": null,
+                "tls": {
+                  "keys": {
+                    "certificate": {
+                      "keys": {
+                        "cert": null,
+                        "key": null
+                      }
+                    },
+                    "provider": null
+                  }
+                }
+              }
+            }
+          },
+          "strictSlash": null,
+          "timeouts": {
+            "keys": {
+              "idle": null,
+              "read": null,
+              "write": null
+            }
+          },
+          "tls": {
+            "keys": {
+              "certificates": {
+                "items": {
+                  "keys": {
+                    "cert": null,
+                    "key": null
+                  }
+                }
+              },
+              "certsDir": null,
+              "clientAuth": {
+                "keys": {
+                  "clientCA": null,
+                  "required": null
+                }
+              },
+              "default": {
+                "keys": {
+                  "cert": null,
+                  "key": null
+                }
+              }
+            }
+          }
+        }
+      },
+      "middlewares": {
+        "items": {
+          "keys": {
+            "name": null,
+            "paths": null,
+            "rule": {
+              "open": true
+            },
+            "type": null
+          }
+        }
+      },
+      "plugins": {
+        "keys": {
+          "path": null,
+          "remotes": {
+            "items": {
+              "keys": {
+                "auth": {
+                  "keys": {
+                    "sshKeyPath": null,
+                    "token": null
+                  }
+                },
+                "path": null,
+                "url": null,
+                "version": null
+              }
+            }
+          }
+        }
+      },
+      "version": null
+    }
+  },
+  "gatewayVersion": "v1.2.2",
+  "middleware": {
+    "keys": {
+      "name": null,
+      "paths": null,
+      "rule": {
+        "open": true
+      },
+      "type": null
+    }
+  },
+  "route": {
+    "keys": {
+      "backends": {
+        "items": {
+          "keys": {
+            "endpoint": null,
+            "exclusive": null,
+            "match": {
+              "items": {
+                "keys": {
+                  "name": null,
+                  "operator": null,
+                  "source": null,
+                  "value": null
+                }
+              }
+            },
+            "priority": null,
+            "weight": null
+          }
+        }
+      },
+      "disableMetrics": null,
+      "enabled": null,
+      "healthCheck": {
+        "keys": {
+          "healthyStatuses": null,
+          "interval": null,
+          "path": null,
+          "timeout": null
+        }
+      },
+      "hosts": null,
+      "maintenance": {
+        "keys": {
+          "enabled": null,
+          "html": null,
+          "message": null,
+          "statusCode": null
+        }
+      },
+      "methods": null,
+      "middlewares": null,
+      "name": null,
+      "path": null,
+      "priority": null,
+      "rewrite": null,
+      "security": {
+        "keys": {
+          "enableExploitProtection": null,
+          "forwardHostHeaders": null,
+          "tls": {
+            "keys": {
+              "clientCert": null,
+              "clientKey": null,
+              "insecureSkipVerify": null,
+              "rootCAs": null
+            }
+          }
+        }
+      },
+      "target": null,
+      "tls": {
+        "keys": {
+          "certificate": {
+            "keys": {
+              "cert": null,
+              "key": null
+            }
+          },
+          "provider": null
+        }
+      }
+    }
+  },
+  "rules": {
+    "access": {
+      "keys": {
+        "statusCode": null
+      }
+    },
+    "accessLog": {
+      "keys": {
+        "cookies": null,
+        "headers": null,
+        "query": null
+      }
+    },
+    "accessPolicy": {
+      "keys": {
+        "action": null,
+        "sourceRanges": null
+      }
+    },
+    "addPrefix": {
+      "keys": {
+        "prefix": null
+      }
+    },
+    "basic": {
+      "keys": {
+        "forwardUsername": null,
+        "realm": null,
+        "users": {
+          "items": {
+            "keys": {
+              "Password": null,
+              "Username": null
+            }
+          }
+        }
+      }
+    },
+    "basicAuth": {
+      "keys": {
+        "forwardUsername": null,
+        "realm": null,
+        "users": {
+          "items": {
+            "keys": {
+              "Password": null,
+              "Username": null
+            }
+          }
+        }
+      }
+    },
+    "bodyLimit": {
+      "keys": {
+        "limit": null
+      }
+    },
+    "compress": {
+      "keys": {
+        "algorithms": null,
+        "excludedContentTypes": null,
+        "excludedPaths": null,
+        "includedContentTypes": null,
+        "levels": {
+          "keys": {
+            "br": null,
+            "gzip": null,
+            "zstd": null
+          }
+        },
+        "minSize": null,
+        "upstream": null
+      }
+    },
+    "errorInterceptor": {
+      "keys": {
+        "ContentType": null,
+        "Enabled": null,
+        "Errors": {
+          "items": {
+            "keys": {
+              "Body": null,
+              "File": null,
+              "StatusCode": null
+            }
+          }
+        }
+      }
+    },
+    "forwardAuth": {
+      "keys": {
+        "addAuthCookiesToResponse": null,
+        "authRequestHeaders": null,
+        "authResponseHeaders": null,
+        "authResponseHeadersAsParams": null,
+        "authSignIn": null,
+        "authUrl": null,
+        "forwardHostHeaders": null,
+        "insecureSkipVerify": null
+      }
+    },
+    "geoBlock": {
+      "keys": {
+        "action": null,
+        "addCountryHeader": null,
+        "allowUnknown": null,
+        "countries": null,
+        "message": null,
+        "statusCode": null
+      }
+    },
+    "httpCache": {
+      "keys": {
+        "cachePrivateResponses": null,
+        "cacheableStatusCodes": null,
+        "disableCacheStatusHeader": null,
+        "excludedResponseCodes": null,
+        "ignoreVary": null,
+        "includeQueryInKey": null,
+        "maxStale": null,
+        "maxTtl": null,
+        "memoryLimit": null,
+        "queryParamsToCache": null
+      }
+    },
+    "jwt": {
+      "keys": {
+        "algorithms": null,
+        "audience": null,
+        "claimsExpression": null,
+        "forward": {
+          "keys": {
+            "accessTokenHeader": null,
+            "arraySeparator": null,
+            "cookies": {
+              "open": true
+            },
+            "encoding": null,
+            "headers": {
+              "open": true
+            },
+            "idTokenHeader": null,
+            "maxValueBytes": null,
+            "query": {
+              "open": true
+            },
+            "stripInbound": null
+          }
+        },
+        "forwardAuthorization": null,
+        "issuer": null,
+        "jwksFile": null,
+        "jwksUrl": null,
+        "publicKey": null,
+        "secret": null
+      }
+    },
+    "jwtAuth": {
+      "keys": {
+        "algorithms": null,
+        "audience": null,
+        "claimsExpression": null,
+        "forward": {
+          "keys": {
+            "accessTokenHeader": null,
+            "arraySeparator": null,
+            "cookies": {
+              "open": true
+            },
+            "encoding": null,
+            "headers": {
+              "open": true
+            },
+            "idTokenHeader": null,
+            "maxValueBytes": null,
+            "query": {
+              "open": true
+            },
+            "stripInbound": null
+          }
+        },
+        "forwardAuthorization": null,
+        "issuer": null,
+        "jwksFile": null,
+        "jwksUrl": null,
+        "publicKey": null,
+        "secret": null
+      }
+    },
+    "ldap": {
+      "keys": {
+        "ConnPool": {
+          "keys": {
+            "burst": null,
+            "size": null,
+            "ttl": null
+          }
+        },
+        "baseDN": null,
+        "bindDN": null,
+        "bindPass": null,
+        "forwardUsername": null,
+        "insecureSkipVerify": null,
+        "realm": null,
+        "startTLS": null,
+        "url": null,
+        "userFilter": null
+      }
+    },
+    "ldapAuth": {
+      "keys": {
+        "ConnPool": {
+          "keys": {
+            "burst": null,
+            "size": null,
+            "ttl": null
+          }
+        },
+        "baseDN": null,
+        "bindDN": null,
+        "bindPass": null,
+        "forwardUsername": null,
+        "insecureSkipVerify": null,
+        "realm": null,
+        "startTLS": null,
+        "url": null,
+        "userFilter": null
+      }
+    },
+    "oidc": {
+      "keys": {
+        "audience": null,
+        "callbackPath": null,
+        "claimsExpression": null,
+        "claimsSource": null,
+        "clientId": null,
+        "clientSecret": null,
+        "endpoint": {
+          "keys": {
+            "authUrl": null,
+            "jwksUrl": null,
+            "tokenUrl": null,
+            "userInfoUrl": null
+          }
+        },
+        "forward": {
+          "keys": {
+            "accessTokenHeader": null,
+            "arraySeparator": null,
+            "cookies": {
+              "open": true
+            },
+            "encoding": null,
+            "headers": {
+              "open": true
+            },
+            "idTokenHeader": null,
+            "maxValueBytes": null,
+            "query": {
+              "open": true
+            },
+            "stripInbound": null
+          }
+        },
+        "issuer": null,
+        "logoutPath": null,
+        "pkce": null,
+        "postLoginRedirect": null,
+        "postLogoutRedirect": null,
+        "provider": null,
+        "scopes": null,
+        "session": {
+          "keys": {
+            "cookie": {
+              "keys": {
+                "domain": null,
+                "name": null,
+                "path": null,
+                "sameSite": null,
+                "secure": null
+              }
+            },
+            "idleTimeout": null,
+            "secret": null,
+            "store": null,
+            "ttl": null
+          }
+        }
+      }
+    },
+    "rateLimit": {
+      "keys": {
+        "banAfter": null,
+        "banDuration": null,
+        "burst": null,
+        "keyStrategy": {
+          "keys": {
+            "name": null,
+            "source": null
+          }
+        },
+        "requestsPerUnit": null,
+        "unit": null
+      }
+    },
+    "redirect": {
+      "keys": {
+        "permanent": null,
+        "url": null
+      }
+    },
+    "redirectHost": {
+      "keys": {
+        "host": null,
+        "permanent": null,
+        "www": null
+      }
+    },
+    "redirectRegex": {
+      "keys": {
+        "pattern": null,
+        "permanent": null,
+        "replacement": null
+      }
+    },
+    "redirectScheme": {
+      "keys": {
+        "permanent": null,
+        "port": null,
+        "scheme": null
+      }
+    },
+    "requestHeaders": {
+      "keys": {
+        "removeHeaders": null,
+        "setHeaders": {
+          "open": true
+        }
+      }
+    },
+    "responseHeaders": {
+      "keys": {
+        "MatchedPath": null,
+        "cacheControl": null,
+        "cacheStatuses": null,
+        "cors": {
+          "keys": {
+            "allowCredentials": null,
+            "allowMethods": null,
+            "allowedHeaders": null,
+            "enabled": null,
+            "exposeHeaders": null,
+            "maxAge": null,
+            "origins": null
+          }
+        },
+        "name": null,
+        "paths": null,
+        "setCookies": {
+          "items": {
+            "keys": {
+              "attributes": {
+                "keys": {
+                  "domain": null,
+                  "httpOnly": null,
+                  "maxAge": null,
+                  "path": null,
+                  "sameSite": null,
+                  "secure": null
+                }
+              },
+              "name": null,
+              "value": null
+            }
+          }
+        },
+        "setHeaders": {
+          "open": true
+        }
+      }
+    },
+    "rewriteRegex": {
+      "keys": {
+        "pattern": null,
+        "replacement": null
+      }
+    },
+    "stripQuery": {
+      "keys": {
+        "methods": null,
+        "params": null,
+        "pathPattern": null
+      }
+    },
+    "userAgentBlock": {
+      "keys": {
+        "userAgents": null
+      }
+    }
+  },
+  "types": [
+    "access",
+    "accessLog",
+    "accessPolicy",
+    "addPrefix",
+    "basic",
+    "basicAuth",
+    "bodyLimit",
+    "compress",
+    "errorInterceptor",
+    "forwardAuth",
+    "geoBlock",
+    "httpCache",
+    "jwt",
+    "jwtAuth",
+    "ldap",
+    "ldapAuth",
+    "oidc",
+    "rateLimit",
+    "redirect",
+    "redirectHost",
+    "redirectRegex",
+    "redirectScheme",
+    "requestHeaders",
+    "responseHeaders",
+    "rewriteRegex",
+    "stripQuery",
+    "userAgentBlock"
+  ]
+}

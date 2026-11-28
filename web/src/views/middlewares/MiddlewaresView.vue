@@ -134,6 +134,7 @@ import CodeEditor from '@/components/CodeEditor.vue'
 import EmptyState from '@/components/EmptyState.vue'
 import Pagination from '@/components/Pagination.vue'
 import MiddlewareFormModal from '@/components/MiddlewareFormModal.vue'
+import { apiErrorMessage } from '@/components/forms/apiError'
 
 const { confirm } = useConfirm()
 const notify = useNotificationStore()
@@ -241,8 +242,9 @@ async function confirmDelete(mw: Middleware) {
   try {
     await middlewaresApi.delete(mw.id)
     await fetchMiddlewares()
-  } catch {
-    // Error handled by API interceptor
+  } catch (e) {
+    // 409 names the routes that still use the middleware.
+    notify.error(apiErrorMessage(e, 'Failed to delete middleware'))
   }
 }
 

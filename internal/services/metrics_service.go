@@ -7,7 +7,6 @@ import (
 	"io"
 	"math"
 	"net/http"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -16,28 +15,6 @@ import (
 	"github.com/jkaninda/okapi"
 	"gorm.io/gorm"
 )
-
-// RouteMetric holds parsed per-route metrics from a gateway instance.
-type RouteMetric struct {
-	RouteName     string  `json:"routeName"`
-	TotalRequests float64 `json:"totalRequests"`
-	ErrorCount    float64 `json:"errorCount"`
-	ErrorRate     float64 `json:"errorRate"`
-	AvgLatencyMs  float64 `json:"avgLatencyMs"`
-}
-
-// InstanceMetrics holds aggregated metrics fetched from a gateway instance.
-type InstanceMetrics struct {
-	TotalRequests    float64       `json:"totalRequests"`
-	TotalErrors      float64       `json:"totalErrors"`
-	ErrorRate        float64       `json:"errorRate"`
-	AvgLatencyMs     float64       `json:"avgLatencyMs"`
-	RealtimeVisitors float64       `json:"realtimeVisitors"`
-	RoutesCount      float64       `json:"routesCount"`
-	MiddlewaresCount float64       `json:"middlewaresCount"`
-	UptimeSeconds    float64       `json:"uptimeSeconds"`
-	RouteMetrics     []RouteMetric `json:"routeMetrics"`
-}
 
 // MetricsService fetches and parses Prometheus metrics from gateway instances.
 type MetricsService struct {
@@ -185,122 +162,6 @@ type prometheusLine struct {
 	value  float64
 }
 
-// parsePrometheusMetrics parses Prometheus text format into InstanceMetrics.
-func parsePrometheusMetrics(raw string) *InstanceMetrics {
-	lines := parsePrometheusLines(raw)
-
-	// Accumulators per route name
-	routes := make(map[string]*routeAccumulator)
-
-	var realtimeVisitors, routesCount, middlewaresCount, uptimeSeconds float64
-
-	for _, line := range lines {
-		// Goma Gateway uses "name" label for route name
-		route := line.labels["name"]
-		if route == "" {
-			route = line.labels["route"]
-		}
-
-		switch line.name {
-		// Request totals — gateway_requests_total{method, name}
-		case "gateway_requests_total", "goma_requests_total":
-			if route == "" {
-				continue
-			}
-			acc := getOrCreateRoute(routes, route)
-			acc.totalRequests += line.value
-
-		// Response status — gateway_response_status_total{method, name, status}
-		case "gateway_response_status_total", "goma_response_status_total":
-			if route == "" {
-				continue
-			}
-			acc := getOrCreateRoute(routes, route)
-			status := line.labels["status"]
-			if isErrorStatus(status) {
-				acc.errorCount += line.value
-			}
-
-		// Latency sum
-		case "gateway_request_duration_seconds_sum", "goma_request_duration_seconds_sum":
-			if route == "" {
-				continue
-			}
-			acc := getOrCreateRoute(routes, route)
-			acc.latencySum += line.value
-
-		// Latency count
-		case "gateway_request_duration_seconds_count", "goma_request_duration_seconds_count":
-			if route == "" {
-				continue
-			}
-			acc := getOrCreateRoute(routes, route)
-			acc.latencyCount += line.value
-
-		// Gauges
-		case "gateway_realtime_visitors_count", "goma_active_connections":
-			realtimeVisitors += line.value
-		case "gateway_routes_count":
-			routesCount = line.value
-		case "gateway_middlewares_count":
-			middlewaresCount = line.value
-		case "gateway_uptime_seconds":
-			uptimeSeconds = line.value
-		}
-	}
-
-	// Build route metrics sorted by total requests descending
-	routeMetrics := make([]RouteMetric, 0, len(routes))
-	var totalRequests, totalErrors, totalLatencySum, totalLatencyCount float64
-
-	for name, acc := range routes {
-		var errorRate float64
-		if acc.totalRequests > 0 {
-			errorRate = roundTo((acc.errorCount / acc.totalRequests) * 100)
-		}
-		var avgLatency float64
-		if acc.latencyCount > 0 {
-			avgLatency = roundTo((acc.latencySum / acc.latencyCount) * 1000) // seconds to ms
-		}
-		routeMetrics = append(routeMetrics, RouteMetric{
-			RouteName:     name,
-			TotalRequests: acc.totalRequests,
-			ErrorCount:    acc.errorCount,
-			ErrorRate:     errorRate,
-			AvgLatencyMs:  avgLatency,
-		})
-		totalRequests += acc.totalRequests
-		totalErrors += acc.errorCount
-		totalLatencySum += acc.latencySum
-		totalLatencyCount += acc.latencyCount
-	}
-
-	sort.Slice(routeMetrics, func(i, j int) bool {
-		return routeMetrics[i].TotalRequests > routeMetrics[j].TotalRequests
-	})
-
-	var overallErrorRate float64
-	if totalRequests > 0 {
-		overallErrorRate = roundTo((totalErrors / totalRequests) * 100)
-	}
-	var overallAvgLatency float64
-	if totalLatencyCount > 0 {
-		overallAvgLatency = roundTo((totalLatencySum / totalLatencyCount) * 1000)
-	}
-
-	return &InstanceMetrics{
-		TotalRequests:    totalRequests,
-		TotalErrors:      totalErrors,
-		ErrorRate:        overallErrorRate,
-		AvgLatencyMs:     overallAvgLatency,
-		RealtimeVisitors: realtimeVisitors,
-		RoutesCount:      routesCount,
-		MiddlewaresCount: middlewaresCount,
-		UptimeSeconds:    uptimeSeconds,
-		RouteMetrics:     routeMetrics,
-	}
-}
-
 // parsePrometheusLines parses raw Prometheus text format into structured lines.
 func parsePrometheusLines(raw string) []prometheusLine {
 	var result []prometheusLine
@@ -403,29 +264,6 @@ func parseLabels(s string, out map[string]string) {
 }
 
 // isErrorStatus returns true if the HTTP status code string represents an error (4xx/5xx).
-func isErrorStatus(status string) bool {
-	if len(status) < 1 {
-		return false
-	}
-	return status[0] == '4' || status[0] == '5'
-}
-
-type routeAccumulator struct {
-	totalRequests float64
-	errorCount    float64
-	latencySum    float64
-	latencyCount  float64
-}
-
-func getOrCreateRoute(m map[string]*routeAccumulator, name string) *routeAccumulator {
-	if acc, ok := m[name]; ok {
-		return acc
-	}
-	acc := &routeAccumulator{}
-	m[name] = acc
-	return acc
-}
-
 func roundTo(val float64) float64 {
 	return math.Round(val*100) / 100
 }

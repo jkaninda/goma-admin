@@ -73,6 +73,17 @@ func New(app *okapi.Okapi, cli *okapicli.CLI) (*Config, error) {
 			AcmeStorageFile: goutils.Env("GOMA_ACME_STORAGE_FILE", "/etc/letsencrypt/acme.json"),
 			CertsDir:        goutils.Env("GOMA_CERTS_DIR", "/etc/goma/certs"),
 		},
+		Gateway: GatewayConfig{
+			Binary:         goutils.Env("GOMA_GATEWAY_BINARY", "goma"),
+			SigningKey:     goutils.Env("GOMA_BUNDLE_SIGNING_KEY", ""),
+			ReloadDebounce: parseDuration(goutils.Env("GOMA_RELOAD_DEBOUNCE", "1s"), time.Second),
+			ReloadTimeout:  parseDuration(goutils.Env("GOMA_RELOAD_TIMEOUT", "30s"), 30*time.Second),
+		},
+		MetricsHistory: MetricsHistoryConfig{
+			Enabled:   goutils.EnvBool("GOMA_METRICS_HISTORY_ENABLED", true),
+			Interval:  parseDuration(goutils.Env("GOMA_METRICS_HISTORY_INTERVAL", "1m"), time.Minute),
+			Retention: parseDuration(goutils.Env("GOMA_METRICS_HISTORY_RETENTION", "168h"), 7*24*time.Hour),
+		},
 		ProvidersDir: goutils.Env("GOMA_PROVIDERS_DIR", "/etc/goma/providers"),
 		WebDir:       goutils.Env("GOMA_WEB_DIR", ""),
 	}

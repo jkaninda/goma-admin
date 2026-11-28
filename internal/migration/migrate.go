@@ -23,6 +23,7 @@ func AutoMigrate(db *gorm.DB) error {
 		&models.ConfigSnapshot{},
 		&models.OAuthProvider{},
 		&models.Repository{},
+		&models.MetricsSample{},
 	)
 	if err != nil {
 		return fmt.Errorf("failed to auto-migrate: %w", err)

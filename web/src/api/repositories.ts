@@ -1,12 +1,18 @@
 import api from './client'
 
+export type RepositoryAuthType = '' | 'token' | 'basic' | 'ssh'
+
 export interface Repository {
   id: number
   name: string
   url: string
   branch: string
-  authType: string
+  authType: RepositoryAuthType
   hasAuth: boolean
+  /** known_hosts lines for SSH auth; host keys are always verified. */
+  knownHosts?: string
+  /** Webhooks are refused until a secret is set. */
+  hasWebhookSecret: boolean
   lastSyncedAt: string | null
   lastCommit: string
   status: string
@@ -19,8 +25,17 @@ export interface RepositoryCreateRequest {
   name: string
   url: string
   branch?: string
-  authType?: string
+  authType?: RepositoryAuthType
+  /** PAT, user:pass, or the SSH private key. Blank keeps the stored value on update. */
   authValue?: string
+  /** Required for ssh. */
+  knownHosts?: string
+  /** Blank keeps the stored secret on update. */
+  webhookSecret?: string
+  /** Update only: removes the secret, disabling webhooks. */
+  clearWebhookSecret?: boolean
+  /** Update only: removes the stored credentials. */
+  clearAuth?: boolean
 }
 
 export interface BrowseEntry {
@@ -32,6 +47,10 @@ export interface BrowseEntry {
 export interface SyncResult {
   status: string
   commit?: string
+}
+
+export function repositoryWebhookUrl(id: number): string {
+  return `${window.location.origin}/api/v1/repositories/${id}/webhook`
 }
 
 export const repositoriesApi = {

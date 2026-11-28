@@ -5,11 +5,14 @@ type GomaConfig struct {
 }
 
 type Route struct {
-	Name           string            `yaml:"name" json:"name"`
-	Path           string            `yaml:"path" json:"path"`
-	Rewrite        string            `yaml:"rewrite,omitempty" json:"rewrite,omitempty"`
-	Priority       int               `yaml:"priority,omitempty" json:"priority,omitempty"`
-	Enabled        bool              `yaml:"enabled,omitempty" default:"true" json:"enabled,omitempty"`
+	Name     string `yaml:"name" json:"name"`
+	Path     string `yaml:"path" json:"path"`
+	Rewrite  string `yaml:"rewrite,omitempty" json:"rewrite,omitempty"`
+	Priority int    `yaml:"priority,omitempty" json:"priority,omitempty"`
+	// Enabled and ForwardHostHeaders default to true in the gateway, so they are
+	// always written: with omitempty, a label set to false would be dropped and
+	// the gateway would turn it back on.
+	Enabled        bool              `yaml:"enabled" default:"true" json:"enabled"`
 	Hosts          []string          `yaml:"hosts,omitempty" json:"hosts,omitempty"`
 	Methods        []string          `yaml:"methods,omitempty" json:"methods,omitempty"`
 	Target         string            `yaml:"target,omitempty" json:"target,omitempty"`
@@ -27,7 +30,7 @@ type RouteHealthCheck struct {
 }
 
 type Security struct {
-	ForwardHostHeaders      bool        `yaml:"forwardHostHeaders,omitempty" json:"forwardHostHeaders,omitempty" default:"true"`
+	ForwardHostHeaders      bool        `yaml:"forwardHostHeaders" json:"forwardHostHeaders" default:"true"`
 	EnableExploitProtection bool        `yaml:"enableExploitProtection,omitempty" json:"enableExploitProtection,omitempty"`
 	TLS                     SecurityTLS `yaml:"tls,omitempty" json:"tls,omitempty"`
 }

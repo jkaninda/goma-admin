@@ -7,11 +7,11 @@ import (
 	"net/http"
 
 	"github.com/jkaninda/goma-admin/internal/dto"
+	"github.com/jkaninda/goma-admin/internal/gomaconfig"
 	"github.com/jkaninda/goma-admin/internal/models"
 	"github.com/jkaninda/goma-admin/internal/repository"
 	"github.com/jkaninda/logger"
 	"github.com/jkaninda/okapi"
-	"gopkg.in/yaml.v3"
 	"gorm.io/gorm"
 )
 
@@ -41,10 +41,8 @@ func (s *InstanceConfigService) SetGitService(git *GitService) {
 	s.git = git
 }
 
-// instanceConfigFile is the YAML format for full instance config export/import.
-type instanceConfigFile struct {
-	Routes      []map[string]interface{} `yaml:"routes"`
-	Middlewares []map[string]interface{} `yaml:"middlewares"`
+func (s *InstanceConfigService) importer() configImporter {
+	return newConfigImporter(s.routeRepo, s.middlewareRepo)
 }
 
 // Export returns routes and middlewares for an instance as a YAML file.
@@ -65,36 +63,14 @@ func (s *InstanceConfigService) Export(c *okapi.Context) error {
 	if err != nil {
 		return c.AbortInternalServerError("Failed to get routes", err)
 	}
-
-	routes := make([]map[string]interface{}, 0, len(dbRoutes))
-	for _, r := range dbRoutes {
-		cfg := make(map[string]interface{}, len(r.Config)+1)
-		for k, v := range r.Config {
-			cfg[k] = v
-		}
-		cfg["name"] = r.Name
-		routes = append(routes, cfg)
-	}
-
 	dbMiddlewares, err := s.middlewareRepo.ListByInstance(ctx, instance.ID)
 	if err != nil {
 		return c.AbortInternalServerError("Failed to get middlewares", err)
 	}
 
-	middlewares := make([]map[string]interface{}, 0, len(dbMiddlewares))
-	for _, m := range dbMiddlewares {
-		cfg := make(map[string]interface{}, len(m.Config)+2)
-		for k, v := range m.Config {
-			cfg[k] = v
-		}
-		cfg["name"] = m.Name
-		cfg["type"] = m.Type
-		middlewares = append(middlewares, cfg)
-	}
-
-	export := instanceConfigFile{
-		Routes:      routes,
-		Middlewares: middlewares,
+	export := configFile{
+		Routes:      gomaRouteDocs(dbRoutes),
+		Middlewares: gomaMiddlewareDocs(dbMiddlewares),
 	}
 
 	filename := fmt.Sprintf("goma-config-%s.yaml", instance.Name)
@@ -125,99 +101,27 @@ func (s *InstanceConfigService) Import(c *okapi.Context) error {
 	}
 	defer func() { _ = c.Request().Body.Close() }()
 
-	var file instanceConfigFile
-	if err := yaml.Unmarshal(body, &file); err != nil {
+	file, err := parseConfigFiles(body)
+	if err != nil {
 		return c.AbortBadRequest("Invalid YAML", err)
 	}
 
-	result := dto.ImportResult{}
-
-	// Import routes
-	for i, raw := range file.Routes {
-		name, _ := raw["name"].(string)
-		if name == "" {
-			result.Errors = append(result.Errors, fmt.Sprintf("route[%d]: missing 'name'", i))
-			continue
-		}
-
-		config := make(models.JSONB, len(raw)-1)
-		for k, v := range raw {
-			if k == fieldName {
-				continue
-			}
-			config[k] = v
-		}
-
-		existing, err := s.routeRepo.FindByNameAndInstance(ctx, name, id)
-		if err == nil && existing != nil {
-			existing.Config = config
-			if err := s.routeRepo.Update(ctx, existing); err != nil {
-				result.Errors = append(result.Errors, fmt.Sprintf("route '%s': update failed: %v", name, err))
-				continue
-			}
-			result.Updated++
-		} else {
-			route := &models.Route{InstanceID: id, Name: name, Config: config}
-			if err := s.routeRepo.Create(ctx, route); err != nil {
-				result.Errors = append(result.Errors, fmt.Sprintf("route '%s': create failed: %v", name, err))
-				continue
-			}
-			result.Created++
-		}
-	}
-
-	// Import middlewares
-	for i, raw := range file.Middlewares {
-		name, _ := raw["name"].(string)
-		if name == "" {
-			result.Errors = append(result.Errors, fmt.Sprintf("middleware[%d]: missing 'name'", i))
-			continue
-		}
-		mwType, _ := raw["type"].(string)
-		if mwType == "" {
-			result.Errors = append(result.Errors, fmt.Sprintf("middleware '%s': missing 'type'", name))
-			continue
-		}
-
-		config := make(models.JSONB, len(raw)-2)
-		for k, v := range raw {
-			if k == "name" || k == "type" {
-				continue
-			}
-			config[k] = v
-		}
-
-		existing, err := s.middlewareRepo.FindByNameAndInstance(ctx, name, id)
-		if err == nil && existing != nil {
-			existing.Type = mwType
-			existing.Config = config
-			if err := s.middlewareRepo.Update(ctx, existing); err != nil {
-				result.Errors = append(result.Errors, fmt.Sprintf("middleware '%s': update failed: %v", name, err))
-				continue
-			}
-			result.Updated++
-		} else {
-			mw := &models.Middleware{InstanceID: id, Name: name, Type: mwType, Config: config}
-			if err := s.middlewareRepo.Create(ctx, mw); err != nil {
-				result.Errors = append(result.Errors, fmt.Sprintf("middleware '%s': create failed: %v", name, err))
-				continue
-			}
-			result.Created++
-		}
-	}
+	result := s.importer().Apply(ctx, id, file)
 
 	s.writeInstanceConfig(ctx, id)
 	if s.eventBus != nil {
 		s.eventBus.Broadcast(ConfigEvent{
 			Type: "config_imported", Resource: "instance",
 			InstanceID: id,
-			Message:    fmt.Sprintf("Config imported: %d created, %d updated", result.Created, result.Updated),
+			Message:    fmt.Sprintf("Config imported: %d created, %d updated, %d skipped", result.Created, result.Updated, result.Skipped),
 		})
 	}
 	return c.OK(result)
 }
 
-// CopyTo copies all routes and middlewares from the source instance to the target instance.
+// CopyTo copies all routes and middlewares from the source instance to the
+// target instance. They go through the same validation as an import, since
+// the source may still hold 0.x config.
 func (s *InstanceConfigService) CopyTo(c *okapi.Context) error {
 	sourceID, err := parseIDParam(c)
 	if err != nil {
@@ -239,8 +143,7 @@ func (s *InstanceConfigService) CopyTo(c *okapi.Context) error {
 
 	ctx := c.Request().Context()
 
-	_, err = s.instanceRepo.GetByID(ctx, sourceID)
-	if err != nil {
+	if _, err = s.instanceRepo.GetByID(ctx, sourceID); err != nil {
 		return c.AbortNotFound("Source instance not found", err)
 	}
 	target, err := s.instanceRepo.GetByID(ctx, targetID)
@@ -251,68 +154,72 @@ func (s *InstanceConfigService) CopyTo(c *okapi.Context) error {
 		return c.AbortBadRequest("Cannot copy routes into a built-in instance")
 	}
 
-	result := dto.ImportResult{}
-
-	// Copy routes
 	srcRoutes, err := s.routeRepo.ListByInstance(ctx, sourceID)
 	if err != nil {
 		return c.AbortInternalServerError("Failed to get source routes", err)
 	}
-
-	for _, r := range srcRoutes {
-		existing, err := s.routeRepo.FindByNameAndInstance(ctx, r.Name, targetID)
-		if err == nil && existing != nil {
-			existing.Config = r.Config
-			if err := s.routeRepo.Update(ctx, existing); err != nil {
-				result.Errors = append(result.Errors, fmt.Sprintf("route '%s': update failed: %v", r.Name, err))
-				continue
-			}
-			result.Updated++
-		} else {
-			newRoute := &models.Route{InstanceID: targetID, Name: r.Name, Config: r.Config}
-			if err := s.routeRepo.Create(ctx, newRoute); err != nil {
-				result.Errors = append(result.Errors, fmt.Sprintf("route '%s': create failed: %v", r.Name, err))
-				continue
-			}
-			result.Created++
-		}
-	}
-
-	// Copy middlewares
 	srcMiddlewares, err := s.middlewareRepo.ListByInstance(ctx, sourceID)
 	if err != nil {
 		return c.AbortInternalServerError("Failed to get source middlewares", err)
 	}
 
-	for _, m := range srcMiddlewares {
-		existing, err := s.middlewareRepo.FindByNameAndInstance(ctx, m.Name, targetID)
-		if err == nil && existing != nil {
-			existing.Type = m.Type
-			existing.Config = m.Config
-			if err := s.middlewareRepo.Update(ctx, existing); err != nil {
-				result.Errors = append(result.Errors, fmt.Sprintf("middleware '%s': update failed: %v", m.Name, err))
-				continue
-			}
-			result.Updated++
-		} else {
-			newMw := &models.Middleware{InstanceID: targetID, Name: m.Name, Type: m.Type, Config: m.Config}
-			if err := s.middlewareRepo.Create(ctx, newMw); err != nil {
-				result.Errors = append(result.Errors, fmt.Sprintf("middleware '%s': create failed: %v", m.Name, err))
-				continue
-			}
-			result.Created++
-		}
-	}
+	result := s.importer().Apply(ctx, targetID, configFile{
+		Routes:      gomaRouteDocs(srcRoutes),
+		Middlewares: gomaMiddlewareDocs(srcMiddlewares),
+	})
 
 	s.writeInstanceConfig(ctx, targetID)
 	if s.eventBus != nil {
 		s.eventBus.Broadcast(ConfigEvent{
 			Type: "config_copied", Resource: "instance",
 			InstanceID: targetID,
-			Message:    fmt.Sprintf("Config copied: %d created, %d updated", result.Created, result.Updated),
+			Message:    fmt.Sprintf("Config copied: %d created, %d updated, %d skipped", result.Created, result.Updated, result.Skipped),
 		})
 	}
 	return c.OK(result)
+}
+
+// Compatibility reports, without changing anything, which of an instance's
+// routes and middlewares the Goma 1.x gateway would reject, answer with 503, or
+// partly ignore - including every 0.x key still in use and its replacement.
+func (s *InstanceConfigService) Compatibility(c *okapi.Context) error {
+	id, err := parseIDParam(c)
+	if err != nil {
+		return c.AbortBadRequest("Invalid instance ID", err)
+	}
+	ctx := c.Request().Context()
+
+	if _, err := s.instanceRepo.GetByID(ctx, id); err != nil {
+		return c.AbortNotFound("Instance not found", err)
+	}
+	dbRoutes, err := s.routeRepo.ListByInstance(ctx, id)
+	if err != nil {
+		return c.AbortInternalServerError("Failed to get routes", err)
+	}
+	dbMiddlewares, err := s.middlewareRepo.ListByInstance(ctx, id)
+	if err != nil {
+		return c.AbortInternalServerError("Failed to get middlewares", err)
+	}
+
+	report := dto.CompatibilityReport{
+		InstanceID:     id,
+		GatewayVersion: gomaconfig.GatewayVersion(),
+		Routes:         []dto.ResourceCompatibility{},
+		Middlewares:    []dto.ResourceCompatibility{},
+	}
+	defined := make(map[string]bool, len(dbMiddlewares))
+	for _, m := range dbMiddlewares {
+		defined[m.Name] = true
+		report.Add(&report.Middlewares, dto.ResourceCompatibility{
+			ID: m.ID, Name: m.Name, Type: m.Type,
+			Issues: gomaconfig.ValidateMiddleware(m.Type, m.Config),
+		})
+	}
+	for _, r := range dbRoutes {
+		issues := append(gomaconfig.ValidateRoute(r.Config), gomaconfig.ValidateRefs(r.Config, defined)...)
+		report.Add(&report.Routes, dto.ResourceCompatibility{ID: r.ID, Name: r.Name, Issues: issues})
+	}
+	return c.OK(report)
 }
 
 func (s *InstanceConfigService) writeInstanceConfig(_ context.Context, instanceID uint) {
@@ -326,7 +233,6 @@ func (s *InstanceConfigService) writeInstanceConfig(_ context.Context, instanceI
 	}()
 }
 
-// SyncFromRepo pulls the latest from the linked git repository and imports configs.
 func (s *InstanceConfigService) SyncFromRepo(c *okapi.Context) error {
 	id, err := parseIDParam(c)
 	if err != nil {
@@ -357,12 +263,7 @@ func (s *InstanceConfigService) SyncFromRepo(c *okapi.Context) error {
 	}
 
 	// Pull latest
-	var commit string
-	if s.git.Exists(repo.ID) {
-		commit, err = s.git.Pull(repo.ID, repo.Branch, repo.AuthType, repo.AuthValue)
-	} else {
-		commit, err = s.git.Clone(repo.ID, repo.URL, repo.Branch, repo.AuthType, repo.AuthValue)
-	}
+	commit, err := s.git.Sync(repo)
 	if err != nil {
 		_ = s.repoRepo.UpdateSyncStatus(ctx, repo.ID, "error", err.Error(), "")
 		return c.AbortInternalServerError("Failed to sync repository", err)
@@ -379,14 +280,7 @@ func (s *InstanceConfigService) SyncFromRepo(c *okapi.Context) error {
 		return c.OK(dto.ImportResult{Errors: []string{"no YAML files found at path: " + instance.RepositoryPath}})
 	}
 
-	// Parse and merge all YAML files
-	result := dto.ImportResult{}
-	for _, data := range yamlFiles {
-		partial := s.importYAMLBytes(ctx, id, data)
-		result.Created += partial.Created
-		result.Updated += partial.Updated
-		result.Errors = append(result.Errors, partial.Errors...)
-	}
+	result := s.importYAMLFiles(ctx, id, yamlFiles)
 
 	s.writeInstanceConfig(ctx, id)
 	if s.eventBus != nil {
@@ -399,85 +293,55 @@ func (s *InstanceConfigService) SyncFromRepo(c *okapi.Context) error {
 	return c.OK(result)
 }
 
-// importYAMLBytes parses a YAML config file and upserts routes/middlewares for an instance.
-func (s *InstanceConfigService) importYAMLBytes(ctx context.Context, instanceID uint, data []byte) dto.ImportResult {
-	result := dto.ImportResult{}
-
-	var file instanceConfigFile
-	if err := yaml.Unmarshal(data, &file); err != nil {
-		result.Errors = append(result.Errors, fmt.Sprintf("invalid YAML: %v", err))
-		return result
+// ImportRepository imports a repository's config into every instance linked
+// to it with auto-sync on. The background syncer, a manual repository sync and
+// a push webhook all end here, so a new commit is imported whichever of them
+// sees it first.
+func (s *InstanceConfigService) ImportRepository(ctx context.Context, repo *models.Repository, commit string) {
+	if s.git == nil {
+		return
 	}
-
-	for i, raw := range file.Routes {
-		name, _ := raw["name"].(string)
-		if name == "" {
-			result.Errors = append(result.Errors, fmt.Sprintf("route[%d]: missing 'name'", i))
+	instances, err := s.instanceRepo.List(ctx)
+	if err != nil {
+		logger.Error("Repository import: failed to list instances", "repo", repo.Name, "error", err)
+		return
+	}
+	for _, inst := range instances {
+		if inst.RepositoryID == nil || *inst.RepositoryID != repo.ID || !inst.AutoSync || inst.BuiltIn {
 			continue
 		}
-		config := make(models.JSONB, len(raw)-1)
-		for k, v := range raw {
-			if k == fieldName {
-				continue
-			}
-			config[k] = v
-		}
-		existing, err := s.routeRepo.FindByNameAndInstance(ctx, name, instanceID)
-		if err == nil && existing != nil {
-			existing.Config = config
-			if err := s.routeRepo.Update(ctx, existing); err != nil {
-				result.Errors = append(result.Errors, fmt.Sprintf("route '%s': update failed: %v", name, err))
-				continue
-			}
-			result.Updated++
-		} else {
-			route := &models.Route{InstanceID: instanceID, Name: name, Config: config}
-			if err := s.routeRepo.Create(ctx, route); err != nil {
-				result.Errors = append(result.Errors, fmt.Sprintf("route '%s': create failed: %v", name, err))
-				continue
-			}
-			result.Created++
-		}
-	}
-
-	for i, raw := range file.Middlewares {
-		name, _ := raw["name"].(string)
-		if name == "" {
-			result.Errors = append(result.Errors, fmt.Sprintf("middleware[%d]: missing 'name'", i))
+		files, err := s.git.ReadYAMLFiles(repo.ID, inst.RepositoryPath)
+		if err != nil {
+			logger.Error("Repository import: failed to read config files", "instance", inst.Name, "repo", repo.Name, "error", err)
 			continue
 		}
-		mwType, _ := raw["type"].(string)
-		if mwType == "" {
-			result.Errors = append(result.Errors, fmt.Sprintf("middleware '%s': missing 'type'", name))
-			continue
+		result := s.importYAMLFiles(ctx, inst.ID, files)
+		logger.Info("Repository import", "instance", inst.Name, "repo", repo.Name, "commit", commit,
+			"created", result.Created, "updated", result.Updated, "skipped", result.Skipped)
+		if result.Skipped > 0 || len(result.Errors) > 0 {
+			logger.Warn("Repository import: some config was not imported",
+				"instance", inst.Name, "repo", repo.Name, "commit", commit, "errors", result.Errors)
 		}
-		config := make(models.JSONB, len(raw)-2)
-		for k, v := range raw {
-			if k == "name" || k == "type" {
-				continue
-			}
-			config[k] = v
-		}
-		existing, err := s.middlewareRepo.FindByNameAndInstance(ctx, name, instanceID)
-		if err == nil && existing != nil {
-			existing.Type = mwType
-			existing.Config = config
-			if err := s.middlewareRepo.Update(ctx, existing); err != nil {
-				result.Errors = append(result.Errors, fmt.Sprintf("middleware '%s': update failed: %v", name, err))
-				continue
-			}
-			result.Updated++
-		} else {
-			mw := &models.Middleware{InstanceID: instanceID, Name: name, Type: mwType, Config: config}
-			if err := s.middlewareRepo.Create(ctx, mw); err != nil {
-				result.Errors = append(result.Errors, fmt.Sprintf("middleware '%s': create failed: %v", name, err))
-				continue
-			}
-			result.Created++
+		s.writeInstanceConfig(ctx, inst.ID)
+		if s.eventBus != nil {
+			s.eventBus.Broadcast(ConfigEvent{
+				Type: "config_synced_from_repo", Resource: "instance", InstanceID: inst.ID, Name: inst.Name,
+				Message: fmt.Sprintf("Synced from %s (commit %s): %d created, %d updated, %d skipped",
+					repo.Name, commit, result.Created, result.Updated, result.Skipped),
+			})
 		}
 	}
+}
 
-	return result
+// importYAMLFiles parses config documents and upserts their routes and
+// middlewares into an instance. The files are merged first, so a route may use
+// a middleware defined in another file.
+func (s *InstanceConfigService) importYAMLFiles(ctx context.Context, instanceID uint, files [][]byte) dto.ImportResult {
+	file, err := parseConfigFiles(files...)
+	if err != nil {
+		return dto.ImportResult{Errors: []string{err.Error()}}
+	}
+	return s.importer().Apply(ctx, instanceID, file)
 }
 
 func parseIDParam(c *okapi.Context) (uint, error) {

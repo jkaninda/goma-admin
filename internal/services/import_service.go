@@ -2,15 +2,11 @@ package services
 
 import (
 	"context"
-	"fmt"
 	"io"
 
-	"github.com/jkaninda/goma-admin/internal/dto"
-	"github.com/jkaninda/goma-admin/internal/models"
 	"github.com/jkaninda/goma-admin/internal/repository"
 	"github.com/jkaninda/logger"
 	"github.com/jkaninda/okapi"
-	"gopkg.in/yaml.v3"
 	"gorm.io/gorm"
 )
 
@@ -33,84 +29,19 @@ func NewImportService(db *gorm.DB, writer *ProviderWriter) *ImportService {
 	}
 }
 
-// routesFile represents the YAML structure with a "routes" key.
-type routesFile struct {
-	Routes []map[string]interface{} `yaml:"routes"`
-}
-
-// middlewaresFile represents the YAML structure with a "middlewares" key.
-type middlewaresFile struct {
-	Middlewares []map[string]interface{} `yaml:"middlewares"`
-}
-
-// ImportRoutes reads raw YAML from the request body, unmarshals it, and upserts routes.
+// ImportRoutes reads a YAML document with a "routes" list and upserts the
+// routes into the selected instance.
 func (s *ImportService) ImportRoutes(c *okapi.Context) error {
-	instanceID, err := RequireInstanceID(c)
-	if err != nil {
-		return c.AbortBadRequest("Instance selection required", err)
-	}
-
-	body, err := io.ReadAll(c.Request().Body)
-	if err != nil {
-		return c.AbortBadRequest("Failed to read request body", err)
-	}
-	defer func() { _ = c.Request().Body.Close() }()
-
-	var file routesFile
-	if err := yaml.Unmarshal(body, &file); err != nil {
-		return c.AbortBadRequest("Invalid YAML", err)
-	}
-
-	if len(file.Routes) == 0 {
-		return c.AbortBadRequest("No routes found in YAML. Expected a 'routes' list.", nil)
-	}
-
-	result := dto.ImportResult{}
-
-	for i, raw := range file.Routes {
-		name, _ := raw["name"].(string)
-		if name == "" {
-			result.Errors = append(result.Errors, fmt.Sprintf("route[%d]: missing or empty 'name' field", i))
-			continue
-		}
-
-		// Build config from all fields except "name"
-		config := make(models.JSONB, len(raw)-1)
-		for k, v := range raw {
-			if k == fieldName {
-				continue
-			}
-			config[k] = v
-		}
-
-		existing, err := s.routeRepo.FindByNameAndInstance(c.Context(), name, instanceID)
-		if err == nil && existing != nil {
-			existing.Config = config
-			if err := s.routeRepo.Update(c.Context(), existing); err != nil {
-				result.Errors = append(result.Errors, fmt.Sprintf("route '%s': update failed: %v", name, err))
-				continue
-			}
-			result.Updated++
-		} else {
-			route := &models.Route{
-				InstanceID: instanceID,
-				Name:       name,
-				Config:     config,
-			}
-			if err := s.routeRepo.Create(c.Context(), route); err != nil {
-				result.Errors = append(result.Errors, fmt.Sprintf("route '%s': create failed: %v", name, err))
-				continue
-			}
-			result.Created++
-		}
-	}
-
-	s.writeInstanceConfig(instanceID)
-	return c.OK(result)
+	return s.importKind(c, "routes")
 }
 
-// ImportMiddlewares reads raw YAML from the request body, unmarshals it, and upserts middlewares.
+// ImportMiddlewares reads a YAML document with a "middlewares" list and
+// upserts the middlewares into the selected instance.
 func (s *ImportService) ImportMiddlewares(c *okapi.Context) error {
+	return s.importKind(c, "middlewares")
+}
+
+func (s *ImportService) importKind(c *okapi.Context, kind string) error {
 	instanceID, err := RequireInstanceID(c)
 	if err != nil {
 		return c.AbortBadRequest("Instance selection required", err)
@@ -122,63 +53,24 @@ func (s *ImportService) ImportMiddlewares(c *okapi.Context) error {
 	}
 	defer func() { _ = c.Request().Body.Close() }()
 
-	var file middlewaresFile
-	if err := yaml.Unmarshal(body, &file); err != nil {
+	file, err := parseConfigFiles(body)
+	if err != nil {
 		return c.AbortBadRequest("Invalid YAML", err)
 	}
-
-	if len(file.Middlewares) == 0 {
-		return c.AbortBadRequest("No middlewares found in YAML. Expected a 'middlewares' list.", nil)
-	}
-
-	result := dto.ImportResult{}
-
-	for i, raw := range file.Middlewares {
-		name, _ := raw["name"].(string)
-		if name == "" {
-			result.Errors = append(result.Errors, fmt.Sprintf("middleware[%d]: missing or empty 'name' field", i))
-			continue
+	// Each endpoint imports only its own kind, as before.
+	if kind == "routes" {
+		file.Middlewares = nil
+		if len(file.Routes) == 0 {
+			return c.AbortBadRequest("No routes found in YAML. Expected a 'routes' list.", nil)
 		}
-
-		mwType, _ := raw[fieldType].(string)
-		if mwType == "" {
-			result.Errors = append(result.Errors, fmt.Sprintf("middleware '%s': missing or empty 'type' field", name))
-			continue
-		}
-
-		// Build config from all fields except "name" and "type"
-		config := make(models.JSONB, len(raw)-2)
-		for k, v := range raw {
-			if k == fieldName || k == fieldType {
-				continue
-			}
-			config[k] = v
-		}
-
-		existing, err := s.middlewareRepo.FindByNameAndInstance(c.Context(), name, instanceID)
-		if err == nil && existing != nil {
-			existing.Type = mwType
-			existing.Config = config
-			if err := s.middlewareRepo.Update(c.Context(), existing); err != nil {
-				result.Errors = append(result.Errors, fmt.Sprintf("middleware '%s': update failed: %v", name, err))
-				continue
-			}
-			result.Updated++
-		} else {
-			mw := &models.Middleware{
-				InstanceID: instanceID,
-				Name:       name,
-				Type:       mwType,
-				Config:     config,
-			}
-			if err := s.middlewareRepo.Create(c.Context(), mw); err != nil {
-				result.Errors = append(result.Errors, fmt.Sprintf("middleware '%s': create failed: %v", name, err))
-				continue
-			}
-			result.Created++
+	} else {
+		file.Routes = nil
+		if len(file.Middlewares) == 0 {
+			return c.AbortBadRequest("No middlewares found in YAML. Expected a 'middlewares' list.", nil)
 		}
 	}
 
+	result := newConfigImporter(s.routeRepo, s.middlewareRepo).Apply(c.Context(), instanceID, file)
 	s.writeInstanceConfig(instanceID)
 	return c.OK(result)
 }
