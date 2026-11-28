@@ -1,5 +1,5 @@
 # UI Builder Stage
-FROM node:22-alpine AS ui-builder
+FROM node:26-alpine AS ui-builder
 
 WORKDIR /app/web
 COPY web/package.json web/package-lock.json ./
@@ -8,7 +8,7 @@ COPY web/ .
 RUN npm run build
 
 # Go Builder Stage
-FROM golang:1.26-alpine AS build
+FROM golang:1.27-alpine AS build
 
 ARG VERSION=dev
 ARG COMMIT=unknown
