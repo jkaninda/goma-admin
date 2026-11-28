@@ -3,26 +3,17 @@ package services
 import (
 	"context"
 	"fmt"
-	"net/url"
 	"strings"
 
+	"github.com/jkaninda/goma-admin/internal/gomaconfig"
 	"github.com/jkaninda/goma-admin/internal/models"
 	"github.com/jkaninda/goma-admin/internal/repository"
 )
 
-var validHTTPMethods = map[string]bool{
-	"GET":     true,
-	"POST":    true,
-	"PUT":     true,
-	"DELETE":  true,
-	"PATCH":   true,
-	"HEAD":    true,
-	"OPTIONS": true,
-}
-
-// ValidateRouteConfig validates a route's name and config before persisting.
-// It returns a slice of human-readable error strings (empty if valid).
-func ValidateRouteConfig(ctx context.Context, name string, config models.JSONB, instanceID uint, routeRepo *repository.RouteRepository, existingRouteID *uint) []string {
+// ValidateRouteConfig validates a route's name and config
+// before an interactive save. It returns human-readable errors, empty if
+// valid. Unknown keys are errors here: the person is there to fix the typo.
+func ValidateRouteConfig(ctx context.Context, name string, config models.JSONB, instanceID uint, routeRepo *repository.RouteRepository, middlewareRepo *repository.MiddlewareRepository, existingRouteID *uint) []string {
 	var errs []string
 
 	// Name: non-empty, 2-255 chars
@@ -32,71 +23,41 @@ func ValidateRouteConfig(ctx context.Context, name string, config models.JSONB, 
 		errs = append(errs, "name must be between 2 and 255 characters")
 	}
 
-	// config["path"]: non-empty string starting with /
-	pathVal, pathExists := config["path"]
-	if !pathExists {
-		errs = append(errs, "config.path is required")
-	} else {
-		pathStr, ok := pathVal.(string)
-		if !ok || len(strings.TrimSpace(pathStr)) == 0 {
-			errs = append(errs, "config.path must be a non-empty string")
-		} else if !strings.HasPrefix(pathStr, "/") {
-			errs = append(errs, "config.path must start with /")
+	issues := gomaconfig.ValidateRoute(config)
+	if middlewareRepo != nil {
+		if defined, err := definedMiddlewares(ctx, middlewareRepo, instanceID); err == nil {
+			issues = append(issues, gomaconfig.ValidateRefs(config, defined)...)
 		}
 	}
-
-	// config["target"]: if present, must be a valid URL with scheme and host
-	if targetVal, ok := config["target"]; ok {
-		targetStr, isStr := targetVal.(string)
-		if !isStr {
-			errs = append(errs, "config.target must be a string")
-		} else if targetStr != "" {
-			u, err := url.Parse(targetStr)
-			if err != nil || u.Scheme == "" || u.Host == "" {
-				errs = append(errs, "config.target must be a valid URL with scheme and host")
-			}
-		}
+	for _, issue := range gomaconfig.Strict(issues) {
+		errs = append(errs, "config."+issue.String())
 	}
 
-	// config["methods"]: if present, must contain only valid HTTP methods
-	if methodsVal, ok := config["methods"]; ok {
-		switch methods := methodsVal.(type) {
-		case []interface{}:
-			for _, m := range methods {
-				s, isStr := m.(string)
-				if !isStr {
-					errs = append(errs, fmt.Sprintf("config.methods contains non-string value: %v", m))
-					continue
-				}
-				if !validHTTPMethods[strings.ToUpper(s)] {
-					errs = append(errs, fmt.Sprintf("config.methods contains invalid HTTP method: %s", s))
-				}
-			}
-		default:
-			errs = append(errs, "config.methods must be an array")
+	return append(errs, routeConflicts(ctx, config, instanceID, routeRepo, existingRouteID)...)
+}
+
+// routeConflicts reports another route in the instance with the same path and
+// overlapping hosts. Routes with the same path but different hosts are allowed
+// (host-based routing).
+func routeConflicts(ctx context.Context, config models.JSONB, instanceID uint, routeRepo *repository.RouteRepository, existingRouteID *uint) []string {
+	pathStr, ok := config["path"].(string)
+	if !ok || len(strings.TrimSpace(pathStr)) == 0 {
+		return nil
+	}
+	existing, err := routeRepo.FindByPathAndInstance(ctx, pathStr, instanceID)
+	if err != nil {
+		return nil
+	}
+	newHosts := extractHosts(config)
+	for _, r := range existing {
+		if existingRouteID != nil && r.ID == *existingRouteID {
+			continue
+		}
+		if hostsOverlap(newHosts, extractHosts(r.Config)) {
+			return []string{fmt.Sprintf("another route already uses path %q with overlapping hosts in this instance", pathStr)}
 		}
 	}
-
-	// Path conflict: check if another route in the same instance already has this path
-	// Routes with the same path but different hosts are allowed (host-based routing).
-	if pathStr, ok := pathVal.(string); ok && len(strings.TrimSpace(pathStr)) > 0 {
-		existing, err := routeRepo.FindByPathAndInstance(ctx, pathStr, instanceID)
-		if err == nil {
-			newHosts := extractHosts(config)
-			for _, r := range existing {
-				if existingRouteID != nil && r.ID == *existingRouteID {
-					continue
-				}
-				existingHosts := extractHosts(r.Config)
-				if hostsOverlap(newHosts, existingHosts) {
-					errs = append(errs, fmt.Sprintf("another route already uses path %q with overlapping hosts in this instance", pathStr))
-					break
-				}
-			}
-		}
-	}
-
-	return errs
+	return nil
 }
 
 // extractHosts returns the hosts list from a route config JSONB, or nil if none/empty.

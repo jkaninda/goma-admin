@@ -1,10 +1,11 @@
 package routes
 
 import (
+	"github.com/jkaninda/goma-admin/internal/middlewares"
+	"github.com/jkaninda/goma-admin/internal/models"
 	"net/http"
 
 	"github.com/jkaninda/goma-admin/internal/dto"
-	"github.com/jkaninda/goma-admin/internal/models"
 	"github.com/jkaninda/okapi"
 )
 
@@ -31,10 +32,11 @@ func (r *Router) auditRoutes() []okapi.RouteDefinition {
 		},
 		{
 			Path: "/snapshots/:id/rollback", Method: http.MethodPost, Group: group,
-			Handler: okapi.H(auditService.Rollback),
-			Summary: "Rollback config to snapshot state",
-			Request: &dto.SnapshotByIDRq{},
-			Options: []okapi.RouteOption{okapi.DocBearerAuth()},
+			Middlewares: []okapi.Middleware{middlewares.RequireRole(models.RoleUser)},
+			Handler:     okapi.H(auditService.Rollback),
+			Summary:     "Rollback config to snapshot state",
+			Request:     &dto.SnapshotByIDRq{},
+			Options:     []okapi.RouteOption{okapi.DocBearerAuth()},
 		},
 	}
 }

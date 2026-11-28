@@ -25,6 +25,20 @@ gateway:
     webSecure:
       address: ":443"
 
+  # --- Monitoring -------------------------------------------------------------
+  # Goma Admin scrapes /metrics and reads /healthz/routes when the instance has
+  # metrics and route health enabled.
+  monitoring:
+    enableMetrics: true
+    enableRouteHealthCheck: true
+
+  # --- Reload -----------------------------------------------------------------
+  # Lets Goma Admin apply changes immediately and report whether the gateway
+  # accepted them. Turn on "Reload" for the instance with the same token.
+  reload:
+    enabled: true
+    token: ${GOMA_RELOAD_TOKEN}
+
   # --- File Provider (recommended for single-host deployments) ---------------
   # The gateway watches the directory for changes and hot-reloads automatically.
   providers:
@@ -46,7 +60,11 @@ gateway:
   #     retryAttempts: 5
   #     retryDelay: 3s
   #     headers:
-  #       Authorization: "${INSTANCE_API_KEY}"
+  #       Authorization: "Bearer ${INSTANCE_API_KEY}"
+  #   # Refuse unsigned bundles. The public key is shown in Goma Admin under
+  #   # Settings -> Provider bundle signing (needs GOMA_BUNDLE_SIGNING_KEY).
+  #   signing:
+  #     publicKey: "<public key>"
 
   log:
     level: info

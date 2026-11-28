@@ -39,6 +39,12 @@
         </svg>
         <span>{{ typeDescription }}</span>
       </div>
+      <div v-if="removedReplacement" class="type-banner type-banner--danger">
+        <svg width="16" height="16" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01M10.29 3.86l-8.6 14.86A1 1 0 0 0 2.54 20h18.92a1 1 0 0 0 .85-1.28l-8.6-14.86a1 1 0 0 0-1.42 0z" />
+        </svg>
+        <span>The <code>{{ middleware.type }}</code> type was removed in Goma 1.x. Edit this middleware to use <code>{{ removedReplacement }}</code>; its rule keys changed too.</span>
+      </div>
 
       <div class="detail-cards">
         <!-- Overview -->
@@ -54,67 +60,62 @@
                 <dt>Type</dt>
                 <dd>
                   <span :class="['badge', typeBadgeClass]">{{ middleware.type }}</span>
+                  <span v-if="aliasOf" class="text-muted alias-note">alias of <code>{{ aliasOf }}</code></span>
+                  <span v-else-if="!currentTypeInfo && !removedReplacement && typesCatalog.length" class="text-muted alias-note">plugin type</span>
                 </dd>
+              </div>
+              <div v-if="currentTypeInfo" class="detail-row">
+                <dt>Category</dt>
+                <dd>{{ categoryLabels[currentTypeInfo.category] || currentTypeInfo.category }}</dd>
               </div>
             </dl>
           </div>
         </div>
 
-        <!-- Configuration - structured -->
+        <!-- Paths -->
         <div class="card">
-          <div class="card-header"><h2>Configuration</h2></div>
+          <div class="card-header">
+            <h2>Paths</h2>
+            <span class="badge badge-neutral">{{ pathsList.length || 'none' }}</span>
+          </div>
           <div class="card-body">
-            <div v-if="!middleware.config || configEntries.length === 0" class="empty-config">
+            <div v-if="pathsList.length" class="config-tags">
+              <span v-for="(p, i) in pathsList" :key="i" class="config-tag">{{ p }}</span>
+            </div>
+            <p class="text-muted paths-hint">{{ pathsHint }}</p>
+          </div>
+        </div>
+
+        <!-- Rule -->
+        <div class="card">
+          <div class="card-header">
+            <h2>Rule</h2>
+            <span v-if="ruleIsEncrypted" class="badge badge-info">Encrypted</span>
+            <span v-else-if="!ruleSpec" class="badge badge-neutral">Plugin</span>
+          </div>
+          <div class="card-body">
+            <div v-if="ruleIsEncrypted" class="empty-config">
+              <svg width="20" height="20" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <rect x="5" y="11" width="14" height="10" rx="2" stroke-width="2"/><path stroke-width="2" d="M8 11V7a4 4 0 018 0v4"/>
+              </svg>
+              <span>This rule is encrypted; only the gateway can read it.</span>
+            </div>
+            <div v-else-if="!ruleObj || !Object.keys(ruleObj).length" class="empty-config">
               <svg width="20" height="20" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
               </svg>
-              <span>No configuration parameters set</span>
+              <span>No rule parameters set; the gateway defaults apply.</span>
             </div>
-            <dl v-else class="detail-grid">
-              <div v-for="entry in configEntries" :key="entry.key" class="detail-row">
-                <dt>{{ formatKey(entry.key) }}</dt>
-                <dd>
-                  <!-- Boolean -->
-                  <span v-if="typeof entry.value === 'boolean'" :class="['badge', entry.value ? 'badge-success' : 'badge-neutral']">
-                    {{ entry.value ? 'Enabled' : 'Disabled' }}
-                  </span>
-                  <!-- Array of strings -->
-                  <div v-else-if="isStringArray(entry.value)" class="config-tags">
-                    <span v-for="(item, i) in toArray(entry.value)" :key="i" class="config-tag">{{ item }}</span>
-                  </div>
-                  <!-- Array of objects -->
-                  <div v-else-if="Array.isArray(entry.value)" class="config-object-list">
-                    <div v-for="(item, i) in toArray(entry.value)" :key="i" class="config-object-item">
-                      <template v-if="typeof item === 'object' && item !== null">
-                        <div v-for="k in objectKeys(item)" :key="k" class="config-nested-row">
-                          <span class="config-nested-key">{{ k }}:</span>
-                          <span class="text-mono">{{ formatNestedValue(item, k) }}</span>
-                        </div>
-                      </template>
-                      <span v-else class="text-mono">{{ item }}</span>
-                    </div>
-                  </div>
-                  <!-- Object -->
-                  <div v-else-if="typeof entry.value === 'object' && entry.value !== null" class="config-nested">
-                    <div v-for="k in objectKeys(entry.value)" :key="k" class="config-nested-row">
-                      <span class="config-nested-key">{{ k }}:</span>
-                      <span v-if="isNestedBool(entry.value, k)" :class="['badge', getNestedValue(entry.value, k) ? 'badge-success' : 'badge-neutral']">
-                        {{ getNestedValue(entry.value, k) ? 'Enabled' : 'Disabled' }}
-                      </span>
-                      <span v-else class="text-mono">{{ formatNestedValue(entry.value, k) }}</span>
-                    </div>
-                  </div>
-                  <!-- Number -->
-                  <span v-else-if="typeof entry.value === 'number'" class="text-mono config-number">{{ entry.value }}</span>
-                  <!-- Duration-like string -->
-                  <span v-else-if="isDuration(entry.value)" class="config-duration">{{ entry.value }}</span>
-                  <!-- URL-like string -->
-                  <span v-else-if="isUrl(entry.value)" class="text-mono">{{ entry.value }}</span>
-                  <!-- String / other -->
-                  <span v-else class="text-mono">{{ entry.value }}</span>
-                </dd>
-              </div>
-            </dl>
+            <SpecView v-else :fields="ruleSpec || []" :model-value="ruleObj" :mark-unknown="!!ruleSpec" />
+          </div>
+        </div>
+
+        <!-- Envelope keys outside paths and rule -->
+        <div v-if="extraEntries.length" class="card">
+          <div class="card-header"><h2>Other Keys</h2></div>
+          <div class="card-body">
+            <p class="text-muted paths-hint" style="margin: 0 0 10px">Not part of the Goma 1.x middleware schema; the gateway ignores them.</p>
+            <pre class="code-block">{{ JSON.stringify(Object.fromEntries(extraEntries), null, 2) }}</pre>
           </div>
         </div>
 
@@ -145,7 +146,7 @@
         </div>
 
         <!-- Raw Configuration -->
-        <div v-if="configEntries.length > 0" class="card">
+        <div v-if="middleware.config && Object.keys(middleware.config).length > 0" class="card">
           <div class="card-header">
             <h2>Raw Configuration</h2>
             <button class="btn btn-secondary btn-sm" @click="showRaw = !showRaw">
@@ -198,6 +199,10 @@ import type { Route } from '@/api/routes'
 import { useConfirm } from '@/composables/useConfirm'
 import { useNotificationStore } from '@/stores/notification'
 import MiddlewareFormModal from '@/components/MiddlewareFormModal.vue'
+import SpecView from '@/components/forms/SpecView.vue'
+import { isObj } from '@/components/forms/fieldSpec'
+import { canonicalType, pathsBehaviour, ruleSpecFor } from '@/components/forms/middlewareSpecs'
+import { apiErrorMessage } from '@/components/forms/apiError'
 
 const props = defineProps<{ id: string }>()
 const router = useRouter()
@@ -224,8 +229,24 @@ const categoryBadgeMap: Record<string, string> = {
 
 const currentTypeInfo = computed(() => {
   const t = middleware.value?.type || ''
-  return typesCatalog.value.find(ti => ti.type === t) || null
+  const info = typesCatalog.value.find(ti => ti.type === t) || null
+  if (info?.aliasOf) return typesCatalog.value.find(ti => ti.type === info.aliasOf) || info
+  return info
 })
+
+const aliasOf = computed(() => typesCatalog.value.find(ti => ti.type === middleware.value?.type)?.aliasOf || '')
+
+const categoryLabels: Record<string, string> = {
+  auth: 'Authentication',
+  security: 'Security',
+  traffic: 'Traffic',
+  transform: 'Transform',
+  performance: 'Performance',
+  observability: 'Observability',
+}
+
+const removedTypes: Record<string, string> = { oauth: 'oidc', oauth2: 'oidc' }
+const removedReplacement = computed(() => removedTypes[(middleware.value?.type || '').toLowerCase()] || '')
 
 const typeBadgeClass = computed(() => {
   const cat = currentTypeInfo.value?.category || ''
@@ -236,53 +257,34 @@ const typeDescription = computed(() => {
   return currentTypeInfo.value?.description || ''
 })
 
-const configEntries = computed(() => {
-  const config = middleware.value?.config
-  if (!config) return []
-  return Object.entries(config)
-    .filter(([, v]) => v !== undefined && v !== null)
-    .map(([key, value]) => ({ key, value }))
+const ruleSpec = computed(() => ruleSpecFor(middleware.value?.type || ''))
+const ruleIsEncrypted = computed(() => typeof middleware.value?.config?.rule === 'string')
+const ruleObj = computed(() => {
+  const r = middleware.value?.config?.rule
+  return isObj(r) ? r : undefined
 })
 
-function isStringArray(value: unknown): boolean {
-  return Array.isArray(value) && value.length > 0 && value.every(v => typeof v === 'string' || typeof v === 'number')
-}
+const pathsList = computed(() => {
+  const p = middleware.value?.config?.paths
+  return Array.isArray(p) ? p.map(String) : []
+})
 
-function isDuration(value: unknown): boolean {
-  return typeof value === 'string' && /^\d+[smhd]$/.test(value)
-}
+const pathsHint = computed(() => {
+  const type = middleware.value?.type || ''
+  switch (pathsBehaviour(type)) {
+    case 'required':
+      return pathsList.value.length ? 'Only responses for these paths are cached.' : 'No paths: httpCache caches nothing.'
+    case 'ignored':
+      return `${canonicalType(type)} ignores paths and applies to the whole route.`
+    default:
+      return pathsList.value.length ? 'Applies to matching paths within each route that uses it.' : 'No paths: applies to the whole route.'
+  }
+})
 
-function isUrl(value: unknown): boolean {
-  return typeof value === 'string' && /^https?:\/\//.test(value)
-}
-
-function toArray(value: unknown): unknown[] {
-  return Array.isArray(value) ? value : []
-}
-
-function objectKeys(value: unknown): string[] {
-  return value && typeof value === 'object' ? Object.keys(value) : []
-}
-
-function isNestedBool(obj: unknown, key: string): boolean {
-  if (!obj || typeof obj !== 'object') return false
-  return typeof (obj as Record<string, unknown>)[key] === 'boolean'
-}
-
-function getNestedValue(obj: unknown, key: string): unknown {
-  if (!obj || typeof obj !== 'object') return undefined
-  return (obj as Record<string, unknown>)[key]
-}
-
-function formatKey(key: string): string {
-  return key.replace(/([A-Z])/g, ' $1').replace(/^./, s => s.toUpperCase()).trim()
-}
-
-function formatNestedValue(obj: unknown, key: string): string {
-  const rec = obj as Record<string, unknown>
-  const v = rec[key]
-  return typeof v === 'string' ? v : JSON.stringify(v)
-}
+/** Envelope keys other than paths and rule. */
+const extraEntries = computed(() =>
+  Object.entries(middleware.value?.config || {}).filter(([k, v]) => k !== 'paths' && k !== 'rule' && v !== undefined)
+)
 
 function formatDate(dateStr: string): string {
   if (!dateStr) return '-'
@@ -320,8 +322,9 @@ async function handleDelete() {
     await middlewaresApi.delete(middleware.value.id)
     notify.success(`Middleware "${middleware.value.name}" deleted`)
     router.push('/middlewares')
-  } catch {
-    notify.error('Failed to delete middleware')
+  } catch (e) {
+    // 409 names the routes that still use it.
+    notify.error(apiErrorMessage(e, 'Failed to delete middleware'))
   }
 }
 
@@ -353,6 +356,25 @@ onMounted(async () => {
 </script>
 
 <style scoped>
+.type-banner--danger {
+  border-color: var(--danger-500) !important;
+  color: var(--danger-600) !important;
+  background: var(--danger-50) !important;
+}
+.type-banner code,
+.alias-note code {
+  font-family: 'JetBrains Mono', 'Fira Code', monospace;
+  font-size: 12px;
+}
+.alias-note {
+  margin-left: 8px;
+  font-size: 12px;
+}
+.paths-hint {
+  font-size: 12px;
+  margin-top: 8px;
+}
+
 /* Header */
 .detail-header {
   display: flex;

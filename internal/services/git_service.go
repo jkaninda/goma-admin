@@ -2,6 +2,7 @@ package services
 
 import (
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -11,6 +12,9 @@ import (
 	"github.com/go-git/go-git/v5/plumbing"
 	"github.com/go-git/go-git/v5/plumbing/transport"
 	"github.com/go-git/go-git/v5/plumbing/transport/http"
+	gitssh "github.com/go-git/go-git/v5/plumbing/transport/ssh"
+	"github.com/jkaninda/goma-admin/internal/models"
+	"golang.org/x/crypto/ssh/knownhosts"
 )
 
 // GitService handles git clone, pull, and browse operations on local clones.
@@ -29,24 +33,67 @@ func (g *GitService) repoDir(repoID uint) string {
 	return filepath.Join(g.baseDir, fmt.Sprintf("%d", repoID))
 }
 
-// authMethod builds go-git transport auth from type and value.
-func authMethod(authType, authValue string) transport.AuthMethod {
-	switch authType {
+// authMethod builds go-git transport auth for a repository. SSH needs the
+// private key in AuthValue and known_hosts lines in KnownHosts: host keys are
+// always verified.
+func (g *GitService) authMethod(repo *models.Repository) (transport.AuthMethod, error) {
+	switch repo.AuthType {
 	case "token":
-		return &http.BasicAuth{Username: "x-token-auth", Password: authValue}
+		return &http.BasicAuth{Username: "x-token-auth", Password: repo.AuthValue}, nil
 	case "basic":
-		parts := strings.SplitN(authValue, ":", 2)
+		parts := strings.SplitN(repo.AuthValue, ":", 2)
 		if len(parts) == 2 {
-			return &http.BasicAuth{Username: parts[0], Password: parts[1]}
+			return &http.BasicAuth{Username: parts[0], Password: parts[1]}, nil
 		}
-		return &http.BasicAuth{Username: authValue}
+		return &http.BasicAuth{Username: repo.AuthValue}, nil
+	case "ssh":
+		if strings.TrimSpace(repo.AuthValue) == "" {
+			return nil, fmt.Errorf("ssh auth needs a private key")
+		}
+		if strings.TrimSpace(repo.KnownHosts) == "" {
+			return nil, fmt.Errorf("ssh auth needs known_hosts entries for the git host (e.g. from ssh-keyscan)")
+		}
+		user := "git"
+		if u, err := url.Parse(repo.URL); err == nil && u.User != nil && u.User.Username() != "" {
+			user = u.User.Username()
+		} else if at := strings.Index(repo.URL, "@"); at > 0 && !strings.Contains(repo.URL[:at], "/") {
+			user = repo.URL[:at] // scp-like git@host:org/repo.git
+		}
+		keys, err := gitssh.NewPublicKeys(user, []byte(repo.AuthValue), "")
+		if err != nil {
+			return nil, fmt.Errorf("invalid ssh private key: %w", err)
+		}
+		knownHostsFile := filepath.Join(g.baseDir, fmt.Sprintf("%d.known_hosts", repo.ID))
+		if err := os.MkdirAll(g.baseDir, 0700); err != nil {
+			return nil, err
+		}
+		if err := os.WriteFile(knownHostsFile, []byte(strings.TrimSpace(repo.KnownHosts)+"\n"), 0600); err != nil {
+			return nil, fmt.Errorf("failed to write known_hosts: %w", err)
+		}
+		callback, err := knownhosts.New(knownHostsFile)
+		if err != nil {
+			return nil, fmt.Errorf("invalid known_hosts: %w", err)
+		}
+		keys.HostKeyCallback = callback
+		return keys, nil
+	case "":
+		return nil, nil
 	}
-	return nil
+	return nil, fmt.Errorf("unsupported auth type %q", repo.AuthType)
+}
+
+// Sync clones the repository, or pulls it when a clone exists, and returns
+// the head commit.
+func (g *GitService) Sync(repo *models.Repository) (string, error) {
+	if g.Exists(repo.ID) {
+		return g.Pull(repo)
+	}
+	return g.Clone(repo)
 }
 
 // Clone clones a repository. If it already exists locally, it removes and re-clones.
-func (g *GitService) Clone(repoID uint, url, branch, authType, authValue string) (string, error) {
-	dir := g.repoDir(repoID)
+func (g *GitService) Clone(repo *models.Repository) (string, error) {
+	dir := g.repoDir(repo.ID)
 
 	// Ensure parent directory exists
 	if err := os.MkdirAll(filepath.Dir(dir), 0755); err != nil {
@@ -58,46 +105,50 @@ func (g *GitService) Clone(repoID uint, url, branch, authType, authValue string)
 		return "", fmt.Errorf("failed to clean clone directory: %w", err)
 	}
 
+	auth, err := g.authMethod(repo)
+	if err != nil {
+		return "", err
+	}
 	opts := &git.CloneOptions{
-		URL:           url,
-		ReferenceName: plumbing.NewBranchReferenceName(branch),
+		URL:           repo.URL,
+		ReferenceName: plumbing.NewBranchReferenceName(repo.Branch),
 		SingleBranch:  true,
 		Depth:         1,
-	}
-	if auth := authMethod(authType, authValue); auth != nil {
-		opts.Auth = auth
+		Auth:          auth,
 	}
 
-	repo, err := git.PlainClone(dir, false, opts)
+	cloned, err := git.PlainClone(dir, false, opts)
 	if err != nil {
 		_ = os.RemoveAll(dir)
 		return "", fmt.Errorf("git clone failed: %w", err)
 	}
 
-	return headCommit(repo)
+	return headCommit(cloned)
 }
 
 // Pull pulls the latest changes for a cloned repository.
-func (g *GitService) Pull(repoID uint, branch, authType, authValue string) (string, error) {
-	dir := g.repoDir(repoID)
+func (g *GitService) Pull(repo *models.Repository) (string, error) {
+	dir := g.repoDir(repo.ID)
 
-	repo, err := git.PlainOpen(dir)
+	local, err := git.PlainOpen(dir)
 	if err != nil {
 		return "", fmt.Errorf("failed to open repo: %w", err)
 	}
 
-	wt, err := repo.Worktree()
+	wt, err := local.Worktree()
 	if err != nil {
 		return "", fmt.Errorf("failed to get worktree: %w", err)
 	}
 
+	auth, err := g.authMethod(repo)
+	if err != nil {
+		return "", err
+	}
 	opts := &git.PullOptions{
-		ReferenceName: plumbing.NewBranchReferenceName(branch),
+		ReferenceName: plumbing.NewBranchReferenceName(repo.Branch),
 		SingleBranch:  true,
 		Force:         true,
-	}
-	if auth := authMethod(authType, authValue); auth != nil {
-		opts.Auth = auth
+		Auth:          auth,
 	}
 
 	err = wt.Pull(opts)
@@ -105,7 +156,7 @@ func (g *GitService) Pull(repoID uint, branch, authType, authValue string) (stri
 		return "", fmt.Errorf("git pull failed: %w", err)
 	}
 
-	return headCommit(repo)
+	return headCommit(local)
 }
 
 // Browse lists files and directories at a given path within the cloned repo.
@@ -206,6 +257,7 @@ func (g *GitService) ReadYAMLFiles(repoID uint, subpath string) ([][]byte, error
 
 // RemoveClone deletes the local clone for a repository.
 func (g *GitService) RemoveClone(repoID uint) error {
+	_ = os.Remove(filepath.Join(g.baseDir, fmt.Sprintf("%d.known_hosts", repoID)))
 	return os.RemoveAll(g.repoDir(repoID))
 }
 

@@ -1144,3 +1144,164 @@ th:first-child, td:first-child {
     font-size: 18px;
   }
 }
+
+/* ====== Panels: KPIs, notices, issues ====== */
+.kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(130px, 1fr));
+  gap: 12px;
+}
+
+.kpi {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 12px 14px;
+  background: var(--bg-tertiary);
+  border-radius: var(--radius);
+  min-width: 0;
+}
+
+.kpi-value {
+  font-size: 20px;
+  font-weight: 700;
+  color: var(--text-primary);
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.kpi-value.is-danger {
+  color: var(--danger-600);
+}
+
+.kpi-label {
+  font-size: 11px;
+  color: var(--text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.kpi-sub {
+  font-size: 11px;
+  color: var(--text-tertiary);
+}
+
+.notice {
+  padding: 12px 14px;
+  border-radius: var(--radius);
+  font-size: 13px;
+  line-height: 1.6;
+  background: var(--bg-tertiary);
+  color: var(--text-secondary);
+}
+
+.notice-warning {
+  background: var(--warning-50);
+  color: var(--warning-600);
+}
+
+.notice-danger {
+  background: var(--danger-50);
+  color: var(--danger-600);
+}
+
+.notice-info {
+  background: var(--primary-50);
+  color: var(--primary-700);
+}
+
+.notice code,
+.inline-code {
+  font-family: 'JetBrains Mono', 'Fira Code', monospace;
+  font-size: 12px;
+  background: var(--bg-primary);
+  padding: 0 5px;
+  border-radius: 4px;
+  color: var(--text-primary);
+}
+
+.panel-subtitle {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  margin-bottom: 10px;
+}
+
+.issue-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.issue {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
+.issue .badge {
+  flex-shrink: 0;
+}
+
+.issue-path {
+  font-family: 'JetBrains Mono', 'Fira Code', monospace;
+  font-size: 12px;
+  color: var(--text-primary);
+}
+
+.segmented {
+  display: inline-flex;
+  gap: 2px;
+  background: var(--bg-tertiary);
+  padding: 3px;
+  border-radius: var(--radius);
+}
+
+.segmented button {
+  padding: 4px 10px;
+  border: none;
+  background: transparent;
+  border-radius: var(--radius-sm);
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-tertiary);
+  cursor: pointer;
+  font-family: inherit;
+}
+
+.segmented button.active {
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  box-shadow: var(--shadow-sm);
+}
+
+.panel-table {
+  width: 100%;
+  min-width: 0;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+.panel-table th {
+  padding: 8px 10px;
+  background: transparent;
+}
+
+.panel-table td {
+  padding: 8px 10px;
+  font-size: 13px;
+  color: var(--text-primary);
+}
+
+.panel-table th:first-child,
+.panel-table td:first-child {
+  position: static;
+  box-shadow: none;
+}

@@ -155,6 +155,11 @@
                 <span v-if="inst.builtIn" class="badge badge-info">Built-in</span>
               </div>
               <div class="instance-row-right">
+                <span
+                  v-if="inst.reloadEnabled && inst.lastReloadStatus === 'error'"
+                  class="badge badge-danger"
+                  :title="inst.lastReloadMessage || ''"
+                >reload failed {{ relativeTime(inst.lastReloadAt) }}</span>
                 <span class="instance-meta">{{ inst.routes?.length || 0 }} routes</span>
                 <span :class="['badge', envBadge(inst.environment)]">{{ inst.environment }}</span>
               </div>
@@ -193,12 +198,28 @@
                 <span class="gw-metric-label">Total Requests</span>
               </div>
               <div class="gw-metric-stat">
-                <span class="gw-metric-value" :class="{ 'gw-metric-danger': dashboardMetrics.errorRate > 5 }">{{ dashboardMetrics.errorRate }}%</span>
+                <span class="gw-metric-value" :class="{ 'gw-metric-danger': dashboardMetrics.errorRate > 5 }">{{ formatPct(dashboardMetrics.errorRate) }}</span>
                 <span class="gw-metric-label">Error Rate</span>
               </div>
               <div class="gw-metric-stat">
-                <span class="gw-metric-value">{{ dashboardMetrics.avgLatencyMs }}ms</span>
+                <span class="gw-metric-value">{{ formatMs(dashboardMetrics.avgLatencyMs) }}</span>
                 <span class="gw-metric-label">Avg Latency</span>
+              </div>
+              <div class="gw-metric-stat">
+                <span class="gw-metric-value">{{ formatMs(dashboardMetrics.p95LatencyMs) }}</span>
+                <span class="gw-metric-label">p95 Latency</span>
+              </div>
+              <div class="gw-metric-stat">
+                <span class="gw-metric-value">{{ formatMs(dashboardMetrics.avgUpstreamMs) }}</span>
+                <span class="gw-metric-label">Avg Upstream</span>
+              </div>
+              <div class="gw-metric-stat">
+                <span class="gw-metric-value">{{ formatBytes(dashboardMetrics.responseBytes) }}</span>
+                <span class="gw-metric-label">Sent</span>
+              </div>
+              <div v-if="dashboardMetrics.compression?.bytesIn" class="gw-metric-stat">
+                <span class="gw-metric-value">{{ formatPct(dashboardMetrics.compression.savedPct) }}</span>
+                <span class="gw-metric-label">Compression Saved</span>
               </div>
               <div class="gw-metric-stat">
                 <span class="gw-metric-value">{{ dashboardMetrics.realtimeVisitors }}</span>
@@ -213,6 +234,10 @@
                 <span class="gw-metric-label">Uptime</span>
               </div>
             </div>
+            <div v-if="dashboardMetrics.statusClasses && Object.keys(dashboardMetrics.statusClasses).length" class="gw-status-classes">
+              <div class="gw-route-table-header">Responses by Status Class</div>
+              <StatusClassBar :classes="dashboardMetrics.statusClasses" />
+            </div>
             <div v-if="dashboardMetrics.routeMetrics?.length" class="gw-route-table-wrap">
               <div class="gw-route-table-header">Top Routes</div>
               <table class="gw-route-table">
@@ -222,14 +247,16 @@
                     <th class="text-right">Requests</th>
                     <th class="text-right">Error Rate</th>
                     <th class="text-right">Avg Latency</th>
+                    <th class="text-right">p95</th>
                   </tr>
                 </thead>
                 <tbody>
-                  <tr v-for="rm in dashboardMetrics.routeMetrics.slice(0, 10)" :key="rm.routeName">
+                  <tr v-for="rm in topRoutes" :key="rm.routeName">
                     <td class="text-mono">{{ rm.routeName }}</td>
                     <td class="text-right">{{ formatMetricNumber(rm.totalRequests) }}</td>
-                    <td class="text-right" :class="{ 'gw-metric-danger': rm.errorRate > 5 }">{{ rm.errorRate }}%</td>
-                    <td class="text-right">{{ rm.avgLatencyMs }}ms</td>
+                    <td class="text-right" :class="{ 'gw-metric-danger': rm.errorRate > 5 }">{{ formatPct(rm.errorRate) }}</td>
+                    <td class="text-right">{{ formatMs(rm.avgLatencyMs) }}</td>
+                    <td class="text-right">{{ formatMs(rm.p95LatencyMs) }}</td>
                   </tr>
                 </tbody>
               </table>
@@ -286,13 +313,16 @@
 </template>
 
 <script setup lang="ts">
-import { ref, onMounted, onUnmounted, watch } from 'vue'
+import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
 import { dashboardApi, type DashboardStats } from '@/api/dashboard'
 import { dockerApi, type DockerStatus, type DockerEvent } from '@/api/docker'
 import { instancesApi, type Instance } from '@/api/instances'
 import { metricsApi, type InstanceMetrics } from '@/api/metrics'
-import { connectConfigSSE, type ConfigEvent } from '@/api/events'
+import { RELOAD_EVENT_TYPES, type ConfigEvent } from '@/api/events'
 import { useInstanceStore } from '@/stores/instance'
+import { useEventsStore } from '@/stores/events'
+import { formatBytes, formatMs, formatPct, relativeTime } from '@/utils/format'
+import StatusClassBar from '@/components/charts/StatusClassBar.vue'
 
 const MAX_EVENTS = 5
 
@@ -304,14 +334,19 @@ const dockerStatus = ref<DockerStatus | null>(null)
 const instances = ref<Instance[]>([])
 const dockerEvents = ref<DockerEvent[]>([])
 const sseConnected = ref(false)
+const eventsStore = useEventsStore()
 const configEvents = ref<ConfigEvent[]>([])
-const configSseConnected = ref(false)
+const configSseConnected = computed(() => eventsStore.connected)
 let eventSource: EventSource | null = null
-let configEventSource: EventSource | null = null
+let unsubscribeConfig: (() => void) | null = null
 const dashboardMetrics = ref<InstanceMetrics | null>(null)
 const metricsLoading = ref(false)
 const metricsError = ref('')
 const metricsInstance = ref<Instance | null>(null)
+
+const topRoutes = computed(() =>
+  [...(dashboardMetrics.value?.routeMetrics || [])].sort((a, b) => b.totalRequests - a.totalRequests).slice(0, 10)
+)
 
 function envBadge(env: string): string {
   const map: Record<string, string> = {
@@ -403,22 +438,28 @@ function connectSSE() {
 }
 
 function connectConfigEvents() {
-  if (configEventSource) {
-    configEventSource.close()
-    configEventSource = null
-  }
-
-  configEventSource = connectConfigSSE((evt: ConfigEvent) => {
+  if (unsubscribeConfig) return
+  // Seed the feed with what the shared stream already received.
+  configEvents.value = eventsStore.recent.slice(0, MAX_EVENTS)
+  unsubscribeConfig = eventsStore.subscribe((evt: ConfigEvent) => {
     configEvents.value = [evt, ...configEvents.value].slice(0, MAX_EVENTS)
+
+    if (RELOAD_EVENT_TYPES.includes(evt.type)) {
+      // Refresh the instance row so its reload badge is current.
+      if (evt.instanceId) {
+        instancesApi.get(evt.instanceId).then((res) => {
+          const i = instances.value.findIndex((x) => x.id === evt.instanceId)
+          if (i !== -1) instances.value[i] = res.data
+        }).catch(() => {})
+      }
+      return
+    }
 
     // Auto-refresh dashboard stats on any mutation event
     if (evt.resource === 'route' || evt.resource === 'middleware' || evt.resource === 'instance') {
       dashboardApi.getStats().then(res => { data.value = res.data }).catch(() => {})
     }
   })
-
-  configEventSource.onopen = () => { configSseConnected.value = true }
-  configEventSource.onerror = () => { configSseConnected.value = false }
 }
 
 async function triggerSync() {
@@ -486,10 +527,8 @@ onUnmounted(() => {
     eventSource.close()
     eventSource = null
   }
-  if (configEventSource) {
-    configEventSource.close()
-    configEventSource = null
-  }
+  unsubscribeConfig?.()
+  unsubscribeConfig = null
 })
 </script>
 
@@ -851,6 +890,10 @@ onUnmounted(() => {
 
 .gw-route-table-wrap {
   overflow-x: auto;
+}
+
+.gw-status-classes {
+  margin-bottom: 20px;
 }
 
 .gw-route-table-header {

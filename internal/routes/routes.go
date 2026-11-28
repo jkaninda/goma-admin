@@ -23,7 +23,24 @@ type Router struct {
 	auth           *middlewares.Auth
 	dockerProvider *docker.Provider
 	eventBus       *services.EventBus
+	shared         Shared
 }
+
+// Shared holds the services that HTTP handlers and background jobs must share,
+// so there is one provider writer (one hash cache, one lock), one event bus and
+// one git working tree.
+type Shared struct {
+	Writer         *services.ProviderWriter
+	EventBus       *services.EventBus
+	Git            *services.GitService
+	InstanceConfig *services.InstanceConfigService
+	Gateway        *services.GatewayClient
+	Reloader       *services.Reloader
+	MetricsSampler *services.MetricsSampler
+}
+
+// Shared returns the services background jobs should use.
+func (r *Router) Shared() Shared { return r.shared }
 
 var (
 	commonService         = &services.CommonService{}
@@ -42,6 +59,12 @@ var (
 	userService           *services.UserService
 	repositoryService     *services.RepositoryService
 	tlsService            *services.TLSService
+	reloader              *services.Reloader
+	bundleSigner          *services.BundleSigner
+	metricsSampler        *services.MetricsSampler
+	analyticsService      *services.AnalyticsService
+	gatewayConfigService  *services.GatewayConfigService
+	routeHealthService    *services.RouteHealthService
 )
 
 // SetDockerProvider sets the Docker provider after it has been initialized.
@@ -52,7 +75,12 @@ func (r *Router) SetDockerProvider(p *docker.Provider) {
 func NewRouter(ctx context.Context, app *okapi.Okapi, conf *config.Config, dockerProvider *docker.Provider) *Router {
 	writer := services.NewProviderWriter(conf.ProvidersDir, conf.Database.DB)
 	eventBus := services.NewEventBus()
+	gatewayClient := services.NewGatewayClient(conf.Gateway.ReloadTimeout)
+	reloader = services.NewReloader(conf.Database.DB, gatewayClient, eventBus, conf.Gateway.ReloadDebounce)
+	writer.OnChange(reloader.Schedule)
+	routeHealthService = services.NewRouteHealthService(conf.Database.DB, gatewayClient)
 	auditService = services.NewAuditService(conf.Database.DB)
+	auditService.Attach(writer, eventBus)
 	authService = services.NewAuthService(conf)
 	oauthService = services.NewOAuthService(conf)
 	userService = services.NewUserService(conf.Database.DB)
@@ -62,15 +90,26 @@ func NewRouter(ctx context.Context, app *okapi.Okapi, conf *config.Config, docke
 	middlewareService = services.NewMiddlewareService(conf.Database.DB, writer, eventBus, auditService)
 	importService = services.NewImportService(conf.Database.DB, writer)
 	instanceConfigService = services.NewInstanceConfigService(conf.Database.DB, writer, eventBus)
-	providerService = services.NewProviderService(conf.Database.DB)
+	bundleSigner = services.NewBundleSigner(conf.Gateway.Binary, conf.Gateway.SigningKey)
+	providerService = services.NewProviderService(conf.Database.DB, bundleSigner)
+	gatewayConfigService = services.NewGatewayConfigService(conf.Database.DB, conf.ProvidersDir, conf.OAuth.BaseURL, bundleSigner)
 	apiKeyService = services.NewAPIKeyService(conf.Database.DB)
 	profileService = services.NewProfileService(conf.Database.DB)
 	metricsService = services.NewMetricsService(conf.Database.DB)
+	analyticsService = services.NewAnalyticsService(conf.Database.DB)
+	metricsSampler = services.NewMetricsSampler(conf.Database.DB, metricsService, conf.MetricsHistory.Interval, conf.MetricsHistory.Retention)
 	gitService := services.NewGitService(conf.ProvidersDir + "/git-provider")
 	repositoryService = services.NewRepositoryService(conf.Database.DB, gitService)
 	tlsService = services.NewTLSService(conf.TLS.AcmeStorageFile, conf.TLS.CertsDir)
 	instanceConfigService.SetGitService(gitService)
+	repositoryService.SetInstanceConfigService(instanceConfigService)
+	shared := Shared{
+		Writer: writer, EventBus: eventBus, Git: gitService,
+		InstanceConfig: instanceConfigService, Gateway: gatewayClient, Reloader: reloader,
+		MetricsSampler: metricsSampler,
+	}
 	return &Router{
+		shared:         shared,
 		app:            app,
 		config:         conf,
 		cxt:            ctx,
@@ -108,6 +147,7 @@ func (r *Router) RegisterRoutes() {
 	r.app.Register(r.eventRoutes()...)
 	r.app.Register(r.repositoryRoutes()...)
 	r.app.Register(r.tlsRoutes()...)
+	r.app.Register(r.gatewaySettingsRoutes()...)
 
 	if r.config.WebDir != "" {
 		r.app.Web("/", r.config.WebDir, okapi.WebConfig{MaxAge: time.Hour})
@@ -179,6 +219,14 @@ func (r *Router) gatewayRoutes() []okapi.RouteDefinition {
 			Options:  []okapi.RouteOption{okapi.DocBearerAuth()},
 		},
 		{
+			Path: "/validate", Method: http.MethodPost, Group: group,
+			Handler:  okapi.H(routeService.Validate),
+			Summary:  "Validate a route against Goma Gateway 1.x without saving it",
+			Request:  &dto.ValidateRouteRq{},
+			Response: &dto.ValidationResult{},
+			Options:  []okapi.RouteOption{okapi.DocBearerAuth()},
+		},
+		{
 			Path: "/find", Method: http.MethodGet, Group: group,
 			Handler:  okapi.H(routeService.FindByPath),
 			Summary:  "Find routes by path",
@@ -231,6 +279,14 @@ func (r *Router) middlewareRoutes() []okapi.RouteDefinition {
 			Summary:  "Create middleware",
 			Request:  &dto.CreateMiddlewareRq{},
 			Response: &models.Middleware{},
+			Options:  []okapi.RouteOption{okapi.DocBearerAuth()},
+		},
+		{
+			Path: "/validate", Method: http.MethodPost, Group: group,
+			Handler:  okapi.H(middlewareService.Validate),
+			Summary:  "Validate a middleware against Goma Gateway 1.x without saving it",
+			Request:  &dto.ValidateMiddlewareRq{},
+			Response: &dto.ValidationResult{},
 			Options:  []okapi.RouteOption{okapi.DocBearerAuth()},
 		},
 		{
@@ -370,6 +426,21 @@ func (r *Router) tlsRoutes() []okapi.RouteDefinition {
 			Request:  &dto.CertificateByDomainRq{},
 			Response: &models.CertificateSummary{},
 			Options:  []okapi.RouteOption{okapi.DocBearerAuth()},
+		},
+	}
+}
+
+// gatewaySettingsRoutes are Admin-wide settings for talking to gateways.
+func (r *Router) gatewaySettingsRoutes() []okapi.RouteDefinition {
+	group := r.group.Group("/gateway").WithTags([]string{"Gateway"})
+	group.Use(r.auth.JWT.Middleware)
+	group.Use(middlewares.RequireRole(models.RoleAdmin))
+	return []okapi.RouteDefinition{
+		{
+			Path: "/signing", Method: http.MethodGet, Group: group,
+			Handler: gatewayConfigService.Signing,
+			Summary: "Provider bundle signing status and public key",
+			Options: []okapi.RouteOption{okapi.DocBearerAuth(), okapi.DocResponse(200, services.SigningStatus{})},
 		},
 	}
 }

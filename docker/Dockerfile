@@ -1,3 +1,10 @@
+# The Goma Gateway release Admin targets. Its CLI signs provider bundles
+# (GOMA_BUNDLE_SIGNING_KEY) with the gateway's own serialization, so keep it on
+# the same release as your gateways.
+ARG GOMA_GATEWAY_VERSION=1.2.2
+
+FROM jkaninda/goma-gateway:${GOMA_GATEWAY_VERSION} AS gateway
+
 # UI Builder Stage
 FROM node:26-alpine AS ui-builder
 
@@ -44,6 +51,10 @@ RUN apk --update --no-cache add tzdata ca-certificates curl
 # alongside and GOMA_WEB_DIR stays unset.
 COPY --from=build /bin/goma /usr/local/bin/goma
 RUN chmod a+x /usr/local/bin/goma && ln -s /usr/local/bin/goma /goma
+
+# The gateway CLI, installed under another name: Admin's own binary is goma.
+COPY --from=gateway /usr/local/bin/goma /usr/local/bin/goma-gateway
+ENV GOMA_GATEWAY_BINARY=/usr/local/bin/goma-gateway
 
 WORKDIR /app
 EXPOSE 9000

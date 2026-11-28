@@ -27,6 +27,21 @@ type ProviderWriter struct {
 	middlewareRepo *repository.MiddlewareRepository
 	hashes         map[string]string // key: "<instanceID>:<filename>"
 	mu             sync.Mutex
+	// onChange is called with an instance whose delivered config changed, so
+	// the gateway can be told to reload. WriteAll at startup only seeds the
+	// hashes and does not call it.
+	onChange func(instanceID uint)
+}
+
+// OnChange registers the callback run after an instance's config changed.
+func (w *ProviderWriter) OnChange(fn func(instanceID uint)) {
+	w.onChange = fn
+}
+
+func (w *ProviderWriter) notify(instanceID uint, changed, notify bool) {
+	if changed && notify && w.onChange != nil {
+		w.onChange(instanceID)
+	}
 }
 
 func NewProviderWriter(baseDir string, db *gorm.DB) *ProviderWriter {
@@ -52,7 +67,7 @@ func (w *ProviderWriter) WriteInstance(ctx context.Context, instanceID uint) err
 		return fmt.Errorf("instance %d not found: %w", instanceID, err)
 	}
 
-	return w.writeInstanceConfig(ctx, instance)
+	return w.writeInstanceConfig(ctx, instance, true)
 }
 
 // WriteInstanceByName writes configuration for an instance looked up by name.
@@ -62,7 +77,7 @@ func (w *ProviderWriter) WriteInstanceByName(ctx context.Context, name string) e
 		return fmt.Errorf("instance %q not found: %w", name, err)
 	}
 
-	return w.writeInstanceConfig(ctx, instance)
+	return w.writeInstanceConfig(ctx, instance, true)
 }
 
 // RemoveInstance removes the configuration directory for an instance.
@@ -83,7 +98,7 @@ func (w *ProviderWriter) WriteAll(ctx context.Context) error {
 	}
 
 	for _, inst := range instances {
-		if err := w.writeInstanceConfig(ctx, &inst); err != nil {
+		if err := w.writeInstanceConfig(ctx, &inst, false); err != nil {
 			logger.Error("Failed to write provider config", "instance", inst.Name, "error", err)
 		}
 	}
@@ -102,23 +117,18 @@ func (w *ProviderWriter) WriteDockerDependents(ctx context.Context, dockerInstan
 		if inst.ID == dockerInstanceID {
 			continue // skip the docker-provider itself
 		}
-		if err := w.writeDockerRoutesFile(ctx, &inst, dockerInstanceID); err != nil {
+		changed, err := w.writeDockerRoutesFile(ctx, &inst, dockerInstanceID)
+		if err != nil {
 			logger.Error("Failed to write docker-provider.yaml", "instance", inst.Name, "error", err)
+			continue
 		}
+		w.notify(inst.ID, changed, true)
 	}
 	return nil
 }
 
-func (w *ProviderWriter) writeInstanceConfig(ctx context.Context, instance *models.Instance) error {
+func (w *ProviderWriter) writeInstanceConfig(ctx context.Context, instance *models.Instance, notify bool) error {
 	dir := filepath.Join(w.baseDir, instance.Name)
-
-	// If WriteConfig is disabled, remove the directory and return
-	if !instance.WriteConfig {
-		if err := os.RemoveAll(dir); err != nil && !os.IsNotExist(err) {
-			logger.Error("Failed to clean up provider directory", "instance", instance.Name, "error", err)
-		}
-		return nil
-	}
 
 	// Build routes
 	dbRoutes, err := w.routeRepo.ListByInstance(ctx, instance.ID)
@@ -126,15 +136,7 @@ func (w *ProviderWriter) writeInstanceConfig(ctx context.Context, instance *mode
 		return fmt.Errorf("failed to get routes: %w", err)
 	}
 
-	routes := make([]map[string]interface{}, 0, len(dbRoutes))
-	for _, r := range dbRoutes {
-		cfg := make(map[string]interface{}, len(r.Config)+1)
-		for k, v := range r.Config {
-			cfg[k] = v
-		}
-		cfg["name"] = r.Name
-		routes = append(routes, cfg)
-	}
+	routes := gomaRouteDocs(dbRoutes)
 
 	// Build middlewares
 	dbMiddlewares, err := w.middlewareRepo.ListByInstance(ctx, instance.ID)
@@ -142,23 +144,25 @@ func (w *ProviderWriter) writeInstanceConfig(ctx context.Context, instance *mode
 		return fmt.Errorf("failed to get middlewares: %w", err)
 	}
 
-	middlewares := make([]map[string]interface{}, 0, len(dbMiddlewares))
-	for _, m := range dbMiddlewares {
-		cfg := make(map[string]interface{}, len(m.Config)+2)
-		for k, v := range m.Config {
-			cfg[k] = v
-		}
-		cfg["name"] = m.Name
-		cfg["type"] = m.Type
-		middlewares = append(middlewares, cfg)
-	}
+	middlewares := gomaMiddlewareDocs(dbMiddlewares)
 
 	config := providerConfigFile{
 		Routes:      routes,
 		Middlewares: middlewares,
 	}
 
-	if err := w.writeYAMLFile(instance, "goma.yaml", config); err != nil {
+	// With WriteConfig disabled the gateway pulls the config from the HTTP
+	// provider endpoint instead: no file, but a change still needs a reload.
+	if !instance.WriteConfig {
+		if err := os.RemoveAll(dir); err != nil && !os.IsNotExist(err) {
+			logger.Error("Failed to clean up provider directory", "instance", instance.Name, "error", err)
+		}
+		w.notify(instance.ID, w.swapHash(fmt.Sprintf("%d:bundle", instance.ID), w.computeHash(config)), notify)
+		return nil
+	}
+
+	changed, err := w.writeYAMLFile(instance, "goma.yaml", config)
+	if err != nil {
 		return err
 	}
 
@@ -166,58 +170,65 @@ func (w *ProviderWriter) writeInstanceConfig(ctx context.Context, instance *mode
 	if instance.IncludeDockerRoutes {
 		dockerInst, err := w.instanceRepo.GetByName(ctx, "docker-provider")
 		if err == nil {
-			if err := w.writeDockerRoutesFile(ctx, instance, dockerInst.ID); err != nil {
+			dockerChanged, err := w.writeDockerRoutesFile(ctx, instance, dockerInst.ID)
+			if err != nil {
 				logger.Error("Failed to write docker-provider.yaml", "instance", instance.Name, "error", err)
 			}
+			changed = changed || dockerChanged
 		}
 	} else {
 		// Clean up docker-provider.yaml if it exists
 		dockerFile := filepath.Join(dir, dockerProviderFile)
-		_ = os.Remove(dockerFile)
+		if err := os.Remove(dockerFile); err == nil {
+			changed = true
+		}
 	}
 
+	w.notify(instance.ID, changed, notify)
 	return nil
 }
 
-func (w *ProviderWriter) writeDockerRoutesFile(ctx context.Context, instance *models.Instance, dockerInstanceID uint) error {
+// swapHash stores hash under key and reports whether it differs from the
+// previous one.
+func (w *ProviderWriter) swapHash(key, hash string) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	changed := w.hashes[key] != hash
+	w.hashes[key] = hash
+	return changed
+}
+
+func (w *ProviderWriter) writeDockerRoutesFile(ctx context.Context, instance *models.Instance, dockerInstanceID uint) (bool, error) {
 	// Build routes from docker-provider instance
 	dbRoutes, err := w.routeRepo.ListByInstance(ctx, dockerInstanceID)
 	if err != nil {
-		return fmt.Errorf("failed to get docker routes: %w", err)
-	}
-
-	routes := make([]map[string]interface{}, 0, len(dbRoutes))
-	for _, r := range dbRoutes {
-		cfg := make(map[string]interface{}, len(r.Config)+1)
-		for k, v := range r.Config {
-			cfg[k] = v
-		}
-		cfg["name"] = r.Name
-		routes = append(routes, cfg)
+		return false, fmt.Errorf("failed to get docker routes: %w", err)
 	}
 
 	config := providerConfigFile{
-		Routes: routes,
+		Routes: gomaRouteDocs(dbRoutes),
 	}
 
 	return w.writeYAMLFile(instance, dockerProviderFile, config)
 }
 
-func (w *ProviderWriter) writeYAMLFile(instance *models.Instance, filename string, config providerConfigFile) error {
+// writeYAMLFile writes one provider file and reports whether its content
+// changed.
+func (w *ProviderWriter) writeYAMLFile(instance *models.Instance, filename string, config providerConfigFile) (bool, error) {
 	// Hash-compare to skip no-op writes
 	hashKey := fmt.Sprintf("%d:%s", instance.ID, filename)
 	hash := w.computeHash(config)
 	w.mu.Lock()
 	if w.hashes[hashKey] == hash {
 		w.mu.Unlock()
-		return nil
+		return false, nil
 	}
 	w.mu.Unlock()
 
 	// Marshal to YAML
 	data, err := yaml.Marshal(config)
 	if err != nil {
-		return fmt.Errorf("failed to marshal config: %w", err)
+		return false, fmt.Errorf("failed to marshal config: %w", err)
 	}
 
 	header := []byte(fmt.Sprintf("# Goma Gateway — %s for instance %q\n# Generated automatically — DO NOT EDIT MANUALLY\n\n", filename, instance.Name))
@@ -226,19 +237,19 @@ func (w *ProviderWriter) writeYAMLFile(instance *models.Instance, filename strin
 	// Write atomically: write to temp file then rename
 	dir := filepath.Join(w.baseDir, instance.Name)
 	if err := os.MkdirAll(dir, 0755); err != nil {
-		return fmt.Errorf("failed to create directory %s: %w", dir, err)
+		return false, fmt.Errorf("failed to create directory %s: %w", dir, err)
 	}
 
 	target := filepath.Join(dir, filename)
 	tmp := target + ".tmp"
 
 	if err := os.WriteFile(tmp, data, 0644); err != nil {
-		return fmt.Errorf("failed to write temp file: %w", err)
+		return false, fmt.Errorf("failed to write temp file: %w", err)
 	}
 
 	if err := os.Rename(tmp, target); err != nil {
 		_ = os.Remove(tmp)
-		return fmt.Errorf("failed to rename temp file: %w", err)
+		return false, fmt.Errorf("failed to rename temp file: %w", err)
 	}
 
 	// Update cached hash
@@ -247,7 +258,7 @@ func (w *ProviderWriter) writeYAMLFile(instance *models.Instance, filename strin
 	w.mu.Unlock()
 
 	logger.Info("Provider config written", "instance", instance.Name, "file", filename, "routes", len(config.Routes), "middlewares", len(config.Middlewares), "path", target)
-	return nil
+	return true, nil
 }
 
 // CleanupOrphaned removes provider directories/files that no longer correspond

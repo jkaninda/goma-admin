@@ -9,6 +9,75 @@
     </div>
 
     <template v-else>
+      <!-- Provider bundle signing -->
+      <div class="card section-card">
+        <div class="card-header">
+          <h2>Provider Bundle Signing</h2>
+          <span v-if="signing" :class="['badge', signing.enabled ? 'badge-success' : 'badge-neutral']">
+            {{ signing.enabled ? 'Enabled' : 'Not configured' }}
+          </span>
+        </div>
+        <div class="card-body">
+          <p class="section-desc">
+            Admin can sign the config bundles it serves to gateways through the HTTP provider, so a gateway applies
+            only config that really comes from this Admin.
+          </p>
+
+          <div v-if="!auth.isAdmin" class="notice">Viewing the signing status needs the admin role.</div>
+          <div v-else-if="signingLoading" class="signing-center"><div class="spinner"></div></div>
+          <div v-else-if="signingError" class="notice notice-danger">{{ signingError }}</div>
+
+          <template v-else-if="signing">
+            <div v-if="signing.error" class="notice notice-danger signing-gap">{{ signing.error }}</div>
+
+            <template v-if="signing.enabled && signing.publicKey">
+              <label class="form-label">Public key</label>
+              <div class="signing-key">
+                <code class="code-block signing-code">{{ signing.publicKey }}</code>
+                <button class="btn btn-secondary btn-sm" @click="copyKey">Copy</button>
+              </div>
+              <p class="signing-help">Set it on each gateway that uses the HTTP provider:</p>
+              <pre class="code-block signing-pre">gateway:
+  providers:
+    http:
+      # ...
+    signing:
+      publicKey: "{{ signing.publicKey }}"</pre>
+              <p class="signing-help">
+                Restart the gateway after changing it. The starter template on each HTTP-provider instance's
+                Gateway Config tab already includes it.
+              </p>
+            </template>
+
+            <template v-else>
+              <p class="signing-help">To enable signing, set these on the Admin server and restart it:</p>
+              <ol class="signing-steps">
+                <li>
+                  Generate a key pair with <code class="inline-code">goma config keygen</code> (Goma Gateway CLI) and set the private key
+                  as <code class="inline-code">GOMA_BUNDLE_SIGNING_KEY</code>.
+                </li>
+                <li>
+                  Point <code class="inline-code">GOMA_GATEWAY_BINARY</code> at a Goma Gateway 1.x binary; Admin uses it to sign bundles
+                  the way the gateway verifies them.
+                </li>
+                <li>Copy the public key shown here into each gateway's <code class="inline-code">providers.signing.publicKey</code>.</li>
+              </ol>
+            </template>
+
+            <dl class="signing-meta">
+              <div>
+                <dt>Gateway binary</dt>
+                <dd class="text-mono">{{ signing.binary || 'not set' }}</dd>
+              </div>
+              <div v-if="signing.binaryVersion">
+                <dt>Binary version</dt>
+                <dd><pre class="signing-version">{{ signing.binaryVersion }}</pre></dd>
+              </div>
+            </dl>
+          </template>
+        </div>
+      </div>
+
       <!-- Export Section -->
       <div class="card section-card">
         <div class="card-header">
@@ -175,9 +244,37 @@ import { instancesApi, type Instance, type ImportResult } from '@/api/instances'
 import { useConfirm } from '@/composables/useConfirm'
 import { useNotificationStore } from '@/stores/notification'
 import CodeEditor from '@/components/CodeEditor.vue'
+import { gatewayApi, type SigningStatus } from '@/api/gateway'
+import { apiErrorMessage } from '@/api/errors'
+import { useAuthStore } from '@/stores/auth'
+import { copyToClipboard } from '@/utils/format'
 
 const { confirm } = useConfirm()
 const notify = useNotificationStore()
+const auth = useAuthStore()
+
+/* Signing */
+const signing = ref<SigningStatus | null>(null)
+const signingLoading = ref(false)
+const signingError = ref('')
+
+async function loadSigning() {
+  if (!auth.isAdmin) return
+  signingLoading.value = true
+  try {
+    signing.value = (await gatewayApi.signing()).data
+  } catch (err) {
+    signingError.value = apiErrorMessage(err, 'Failed to load the signing status')
+  } finally {
+    signingLoading.value = false
+  }
+}
+
+async function copyKey() {
+  if (signing.value?.publicKey && (await copyToClipboard(signing.value.publicKey))) {
+    notify.success('Public key copied')
+  }
+}
 
 /* ── State ── */
 const loading = ref(true)
@@ -296,6 +393,7 @@ async function handleCopy() {
 
 /* ── Fetch ── */
 onMounted(async () => {
+  loadSigning()
   try {
     const res = await instancesApi.list()
     instances.value = res.data || []
@@ -370,6 +468,77 @@ onMounted(async () => {
 .disabled {
   opacity: 0.5;
   pointer-events: none;
+}
+
+.signing-center {
+  display: flex;
+  justify-content: center;
+  padding: 16px;
+}
+
+.signing-gap {
+  margin-bottom: 16px;
+}
+
+.signing-key {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.signing-code {
+  flex: 1;
+  min-width: 0;
+  padding: 8px 12px;
+  word-break: break-all;
+}
+
+.signing-pre {
+  margin-top: 8px;
+  white-space: pre;
+  user-select: text;
+}
+
+.signing-help {
+  font-size: 13px;
+  color: var(--text-secondary);
+  margin-top: 12px;
+  line-height: 1.6;
+}
+
+.signing-steps {
+  margin: 8px 0 0 20px;
+  font-size: 13px;
+  color: var(--text-secondary);
+  line-height: 1.8;
+}
+
+.signing-meta {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 16px;
+  margin-top: 20px;
+  padding-top: 16px;
+  border-top: 1px solid var(--border-secondary);
+}
+
+.signing-meta dt {
+  font-size: 12px;
+  color: var(--text-muted);
+  margin-bottom: 2px;
+}
+
+.signing-meta dd {
+  font-size: 13px;
+  color: var(--text-primary);
+  word-break: break-all;
+}
+
+.signing-version {
+  font-family: 'JetBrains Mono', 'Fira Code', monospace;
+  font-size: 11px;
+  white-space: pre-wrap;
+  color: var(--text-secondary);
 }
 
 @media (max-width: 768px) {

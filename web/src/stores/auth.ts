@@ -19,6 +19,8 @@ export const useAuthStore = defineStore('auth', () => {
 
   const isAuthenticated = computed(() => !!token.value)
   const isAdmin = computed(() => user.value?.role === 'admin' || user.value?.role === 'superadmin')
+  /** The user role and above can change what a gateway serves (reload, sync, import). */
+  const canWrite = computed(() => isAdmin.value || user.value?.role === 'user')
 
   async function login(data: LoginRequest) {
     loading.value = true
@@ -62,5 +64,5 @@ export const useAuthStore = defineStore('auth', () => {
     router.push('/auth/login')
   }
 
-  return { token, user, loading, error, requires2FA, isAuthenticated, isAdmin, login, loginWithOAuth, logout }
+  return { token, user, loading, error, requires2FA, isAuthenticated, isAdmin, canWrite, login, loginWithOAuth, logout }
 })

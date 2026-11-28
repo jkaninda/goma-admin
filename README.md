@@ -13,19 +13,22 @@
 
 ## Features
 
+- **Goma Gateway 1.x** — targets Goma Gateway v1.2.2; every route and middleware is validated against the gateway's own schema before it is saved (see [Goma Gateway 1.x](#goma-gateway-1x))
 - **Multi-instance management** — configure routes and middlewares per gateway instance
 - **File provider** — writes YAML config files that the gateway watches and hot-reloads
-- **HTTP provider** — gateways pull config from the Admin API on a schedule
+- **HTTP provider** — gateways pull config from the Admin API on a schedule, optionally as **signed bundles**
+- **Instant reload** — calls the gateway's reload endpoint after every change, and shows whether the gateway accepted it
 - **Docker provider** — auto-discovers services from `goma.*` container labels
 - **Import / Export** — load and dump Goma-compatible YAML configs
-- **Provider API** — instance-aware endpoints for gateways to pull config dynamically
-- **API key management** — generate and manage keys for gateway-to-admin authentication
-- **Real-time metrics** — scrapes Prometheus metrics from gateway instances
-- **Health monitoring** — background polling of instance health endpoints
+- **Gateway config** — edit, validate and download the gateway-level `goma.yml`, starting from a template wired to Admin
+- **API key management** — generate keys for gateway-to-admin authentication, each bound to one instance
+- **Metrics** — scrapes Prometheus metrics (latency percentiles, upstream latency, bytes, countries, compression, passive health ejections) and keeps a history for trend charts
+- **Analytics** — reads the gateway's Redis analytics stream: top routes, paths, countries and referrers, visitors, and the canary-versus-stable split per backend
+- **Health monitoring** — instance health polling and live per-route health from the gateway
 - **OAuth support** — pluggable OAuth2 providers (Keycloak, Gitea, etc.)
-- **Audit log** — tracks every config change with before/after snapshots
-- **Git sync** — bidirectional sync of instance configurations with Git repositories
-- **Encryption** — encrypt sensitive configuration values at rest
+- **Audit log** — tracks every config change with before/after snapshots and rollback
+- **Git sync** — imports instance configuration from Git repositories (token, basic or SSH auth), on a schedule or on a signed push webhook
+- **Encryption** — encrypts secrets at rest
 - **OpenAPI docs** — auto-generated Swagger UI
 
 ## Quick Links
@@ -177,15 +180,15 @@ gateway:
 
 ### Provider API
 
-Goma Gateways pull their configuration from these endpoints. All responses are instance-scoped — pass the instance name in the URL, or omit it to use the **default** instance.
+Goma Gateways pull their configuration from these endpoints. All responses are instance-scoped: the instance name is part of the URL.
 
 | Method | Endpoint | Description |
 |---|---|---|
-| `GET` | `/api/v1/provider/{instance_name}` | Full config bundle (routes + middlewares) |
-| `GET` | `/api/v1/provider/routes/{instance_name}` | Routes only |
-| `GET` | `/api/v1/provider/middlewares/{instance_name}` | Middlewares only |
+| `GET` | `/api/v1/provider/{instance_name}` | Full config bundle (routes + middlewares), signed when bundle signing is set up |
+| `GET` | `/api/v1/provider/{instance_name}/routes` | Routes only |
+| `GET` | `/api/v1/provider/{instance_name}/middlewares` | Middlewares only |
 
-Gateways authenticate using an **API key** passed in the `Authorization` header. You can generate API keys from the dashboard under **API Keys**
+Gateways authenticate using an **API key** passed in the `Authorization` header. You can generate API keys from the dashboard under **API Keys**. A key is bound to the instance that was selected when it was created and can read only that instance; an unknown instance name returns 404.
 
 
 
@@ -200,6 +203,29 @@ volumes:
 
 Then add `goma.*` labels to your application containers — see [Docker Labels Reference](#docker-labels-reference) below.
 
+### Applying changes at once (reload)
+
+The gateway applies a file or HTTP provider change on its own, after a file event or on its next poll. To apply changes immediately and see whether the gateway accepted them, enable the gateway's reload endpoint:
+
+```yaml
+gateway:
+  reload:
+    enabled: true
+    token: ${GOMA_RELOAD_TOKEN}
+```
+
+Then turn on **Reload** for the instance in Goma Admin with the same token. Admin calls `POST /gateway/reload` after every change (changes within `GOMA_RELOAD_DEBOUNCE` are coalesced into one reload) and records the result on the instance. A failed reload leaves the gateway on its previous config. Gateway-level keys (`gateway.*`) are read only at startup and need a restart.
+
+### Signed bundles
+
+Gateways can refuse HTTP provider bundles that are not signed (`providers.signing`). To sign them:
+
+1. Create a key pair with `goma config keygen` (the Goma Gateway CLI).
+2. Set `GOMA_BUNDLE_SIGNING_KEY` on Goma Admin to the private key.
+3. Put the public key in each gateway's `providers.signing.publicKey`. **Settings → Provider bundle signing** shows it.
+
+Admin signs with the gateway CLI (`GOMA_GATEWAY_BINARY`, included in the Docker image), because the signature covers the bundle as the gateway's own types serialize it. Use a CLI from the same release as your gateways. When signing is configured but fails, the provider endpoint answers 503 rather than serve an unsigned bundle.
+
 ### Getting started steps
 
 1. Create an **instance** in Goma Admin (a "default" instance is created automatically on first start)
@@ -212,8 +238,8 @@ Then add `goma.*` labels to your application containers — see [Docker Labels R
 
 ### Prerequisites
 
-- Go 1.26+
-- Node.js 20+ and npm
+- Go 1.27+
+- Node.js 22+ and npm
 - PostgreSQL (or use `make dev` to start one in Docker)
 
 ### Setup
@@ -280,7 +306,7 @@ The dashboard is available at `http://localhost:9000`.
 
 | Variable | Description | Default |
 |---|---|---|
-| `GOMA_DOCKER_ENABLED` | Enable Docker provider | `false` |
+| `GOMA_DOCKER_ENABLED` | Enable Docker provider | `true` |
 | `GOMA_DOCKER_HOST` | Docker daemon socket | `unix:///var/run/docker.sock` |
 | `GOMA_DOCKER_POLL_INTERVAL` | Container poll interval | `10s` |
 | `GOMA_DOCKER_ENABLE_SWARM` | Enable Docker Swarm service discovery | `false` |
@@ -294,13 +320,56 @@ The dashboard is available at `http://localhost:9000`.
 
 When enabled, Goma Admin periodically syncs instance configurations to and from linked Git repositories. Configure repositories from the dashboard under **Repositories**.
 
+### Gateway integration
+
+| Variable | Description | Default |
+|---|---|---|
+| `GOMA_RELOAD_DEBOUNCE` | Wait this long after a change before calling a gateway's reload endpoint | `1s` |
+| `GOMA_RELOAD_TIMEOUT` | Timeout of gateway reload, route health and monitoring requests | `30s` |
+| `GOMA_BUNDLE_SIGNING_KEY` | Ed25519 private key (`goma config keygen`) that signs HTTP provider bundles; unset disables signing | — |
+| `GOMA_GATEWAY_BINARY` | Goma Gateway CLI used to sign bundles | `goma` (`/usr/local/bin/goma-gateway` in the image) |
+
+### Metrics History
+
+| Variable | Description | Default |
+|---|---|---|
+| `GOMA_METRICS_HISTORY_ENABLED` | Sample metrics-enabled instances for the history charts | `true` |
+| `GOMA_METRICS_HISTORY_INTERVAL` | Sampling interval | `1m` |
+| `GOMA_METRICS_HISTORY_RETENTION` | How long samples are kept | `168h` |
+
 ### Encryption
 
 | Variable | Description | Default |
 |---|---|---|
 | `GOMA_ENCRYPTION_KEY` | Key used to encrypt sensitive values at rest | Falls back to `GOMA_JWT_SECRET` |
 
-Sensitive configuration values (e.g. OAuth client secrets) are encrypted before being stored in the database. If `GOMA_ENCRYPTION_KEY` is not set, the JWT secret is used as a fallback.
+Secrets (OAuth client secrets, metrics credentials, reload tokens, Redis URLs, repository credentials and webhook secrets) are encrypted before being stored in the database. If `GOMA_ENCRYPTION_KEY` is not set, the JWT secret is used as a fallback.
+
+## Goma Gateway 1.x
+
+Goma Admin targets **Goma Gateway v1.2.2**. The keys it accepts come from the gateway's own Go types: `internal/gomaconfig/schema.json` is generated from a gateway release by `internal/gomaconfig/gen/generate.sh`.
+
+**Upgrading from 0.x.** Goma Gateway 1.0 removed or renamed several keys, for example `destination` → `target`, `disabled` → `enabled` (inverted), `blockCommonExploits` → `security.enableExploitProtection`, route-level `cors` → a `responseHeaders` middleware, and the `oauth` middleware → `oidc`. The gateway refuses these keys in its main config file but silently drops them from provider config, which is how Admin delivers it. Admin does not rewrite them: you upgrade your config yourself, following the [migration guide](https://jkaninda.github.io/goma-gateway/upgrade/v1.0).
+
+- **Compatibility report.** Each instance has one (`GET /api/v1/instances/{id}/compatibility`). It lists every route and middleware the gateway would reject, partly ignore, or answer with 503, and names the replacement for each 0.x key.
+- **Saving.** Saving a route or middleware fails on a removed key, an unknown (usually mistyped) key, a rule the gateway would reject, or a reference to an undefined middleware. Since Goma 1.1, a route with a misconfigured security middleware or an undefined middleware answers every request with 503.
+- **Imports, Git sync and copying between instances.** These skip invalid items and report why. Unknown keys are reported as warnings.
+- **Middlewares in use.** A middleware cannot be deleted or renamed while routes use it.
+
+## Git Repositories
+
+Instances linked to a repository with **auto-sync** import its `*.yaml` files whenever a new commit arrives: on the sync interval, on a manual sync, or on a push webhook.
+
+- **Auth**: `token`, `basic` or `ssh`. SSH needs the private key and the host's `known_hosts` lines (`ssh-keyscan <host>`); host keys are always verified.
+- **Webhooks**: `POST /api/v1/repositories/{id}/webhook`. A repository needs a webhook secret before webhooks are accepted. Send it as GitHub's `X-Hub-Signature-256`, Gitea's `X-Gitea-Signature`, GitLab's `X-Gitlab-Token`, or `X-Goma-Webhook-Token`.
+
+## Roles
+
+| Role | Can |
+|---|---|
+| `viewer` | Read instances, metrics, analytics and the audit log |
+| `user` | Also edit routes and middlewares, import, sync, reload and roll back |
+| `admin` | Also manage instances, repositories, gateway config, users, API keys and OAuth |
 
 ## Docker Labels Reference
 

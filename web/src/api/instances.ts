@@ -1,5 +1,26 @@
 import api from './client'
 
+/** A route as embedded in an instance response. */
+export interface InstanceRoute {
+  id: number
+  instanceId: number
+  name: string
+  config: Record<string, any>
+  createdAt?: string
+  updatedAt?: string
+}
+
+/** A middleware as embedded in an instance response. */
+export interface InstanceMiddleware {
+  id: number
+  instanceId?: number
+  name: string
+  type: string
+  config?: Record<string, any>
+}
+
+export type ReloadStatus = 'ok' | 'error' | ''
+
 export interface Instance {
   id: number
   name: string
@@ -23,59 +44,32 @@ export interface Instance {
   autoSync: boolean
   writeConfig: boolean
   includeDockerRoutes: boolean
+
+  // Reload: Admin calls the gateway's reload endpoint (gateway.reload).
+  reloadEnabled: boolean
+  reloadUrl?: string
+  hasReloadToken: boolean
+  lastReloadAt?: string | null
+  lastReloadStatus?: ReloadStatus
+  lastReloadMessage?: string
+  lastReloadRoutes?: number
+
+  // Route health: the gateway's /healthz/routes (monitoring.enableRouteHealthCheck).
+  routeHealthEnabled: boolean
+  routeHealthEndpoint?: string
+
+  // Analytics: the Redis stream the gateway writes (gateway.analytics).
+  analyticsEnabled: boolean
+  hasAnalyticsRedis: boolean
+  analyticsStream?: string
+  analyticsGatewayId?: string
+
+  gatewayConfig?: Record<string, unknown>
   metadata: Record<string, unknown>
   createdAt: string
   updatedAt: string
-  routes?: Route[]
-  middlewares?: { id: number; name: string; type: string }[]
-}
-
-export interface Route {
-  id: number
-  name: string
-  path: string
-  rewrite?: string
-  priority: number
-  enabled: boolean
-  methods: string[]
-  hosts: string[]
-  target?: string
-  disableMetrics: boolean
-  backends?: Backend[]
-  maintenance?: Maintenance
-  healthCheck?: HealthCheck
-  security?: Security
-  middlewares?: string[]
-}
-
-export interface Backend {
-  endpoint: string
-  weight: number
-  exclusive: boolean
-}
-
-export interface Maintenance {
-  enabled: boolean
-  statusCode: number
-  message: string
-}
-
-export interface HealthCheck {
-  path?: string
-  interval?: string
-  timeout?: string
-  healthyStatuses?: number[]
-}
-
-export interface Security {
-  forwardHostHeaders: boolean
-  enableExploitProtection: boolean
-  tls?: {
-    insecureSkipVerify: boolean
-    rootCAs?: string
-    clientCert?: string
-    clientKey?: string
-  }
+  routes?: InstanceRoute[]
+  middlewares?: InstanceMiddleware[]
 }
 
 export interface InstanceCreateRequest {
@@ -96,12 +90,76 @@ export interface InstanceCreateRequest {
   autoSync?: boolean
   writeConfig?: boolean
   includeDockerRoutes?: boolean
+
+  reloadEnabled?: boolean
+  reloadUrl?: string
+  /** Blank keeps the stored token. */
+  reloadToken?: string
+  clearReloadToken?: boolean
+
+  routeHealthEnabled?: boolean
+  routeHealthEndpoint?: string
+
+  analyticsEnabled?: boolean
+  /** Blank keeps the stored URL. */
+  analyticsRedisUrl?: string
+  clearAnalyticsRedis?: boolean
+  analyticsStream?: string
+  analyticsGatewayId?: string
 }
 
 export interface ImportResult {
   created: number
   updated: number
   errors?: string[]
+}
+
+export interface ReloadResult {
+  status: string
+  routes: number
+  durationMs: number
+  error?: string
+}
+
+export type RouteHealthStatus = 'healthy' | 'degraded' | 'unhealthy'
+
+export interface RouteHealthEntry {
+  name: string
+  status: string
+  error?: string
+}
+
+export interface RouteHealth {
+  status: RouteHealthStatus
+  gatewayStatus?: string
+  healthy: number
+  unhealthy: number
+  routes: RouteHealthEntry[] | null
+  checkedAt: string
+}
+
+export type IssueSeverity = 'error' | 'warning'
+
+export interface ConfigIssue {
+  severity: IssueSeverity
+  path?: string
+  message: string
+}
+
+export interface ResourceCompatibility {
+  id: number
+  name: string
+  type?: string
+  issues: ConfigIssue[]
+}
+
+export interface CompatibilityReport {
+  instanceId: number
+  gatewayVersion: string
+  /** Counts resources, not individual issues. */
+  summary: { checked: number; withErrors: number; withWarnings: number }
+  routes: ResourceCompatibility[] | null
+  middlewares: ResourceCompatibility[] | null
 }
 
 export const instancesApi = {
@@ -129,9 +187,6 @@ export const instancesApi = {
   getHealthy() {
     return api.get<Instance[]>('/instances/healthy')
   },
-  getRoutes(id: number) {
-    return api.get<Route[]>(`/instances/${id}/routes`)
-  },
   exportConfig(id: number) {
     return api.get(`/instances/${id}/export`, {
       responseType: 'text',
@@ -151,5 +206,17 @@ export const instancesApi = {
   },
   syncRepo(id: number) {
     return api.post<ImportResult>(`/instances/${id}/sync-repo`)
+  },
+  /** Ask the gateway to reload its providers now. 502 when the gateway refuses or is unreachable. */
+  reload(id: number) {
+    return api.post<ReloadResult>(`/instances/${id}/reload`)
+  },
+  /** Live per-route health from the gateway. Needs routeHealthEnabled. */
+  routeHealth(id: number) {
+    return api.get<RouteHealth>(`/instances/${id}/route-health`)
+  },
+  /** The instance's routes and middlewares checked against Goma Gateway 1.x. */
+  compatibility(id: number) {
+    return api.get<CompatibilityReport>(`/instances/${id}/compatibility`)
   },
 }

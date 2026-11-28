@@ -1,0 +1,114 @@
+//go:build ignore
+
+// Schema dump for Goma Admin. This file is not built as part of Goma Admin:
+// generate.sh overlays it into Goma Gateway's internal package with
+// `go test -overlay`, so it can reach the gateway's unexported rule types
+// without modifying the gateway checkout.
+
+package internal
+
+import (
+	"encoding/json"
+	"os"
+	"reflect"
+	"sort"
+	"strings"
+	"testing"
+)
+
+// node is a key tree: Keys for objects, Items for lists. Open means any keys.
+type node struct {
+	Keys  map[string]*node `json:"keys,omitempty"`
+	Items *node            `json:"items,omitempty"`
+	Open  bool             `json:"open,omitempty"`
+}
+
+func walk(t reflect.Type, tag string, seen map[reflect.Type]bool) *node {
+	for t.Kind() == reflect.Ptr {
+		t = t.Elem()
+	}
+	switch t.Kind() {
+	case reflect.Struct:
+		if t.PkgPath() == "time" {
+			return nil
+		}
+		if seen[t] {
+			return &node{Open: true}
+		}
+		seen[t] = true
+		defer delete(seen, t)
+		n := &node{Keys: map[string]*node{}}
+		var add func(st reflect.Type)
+		add = func(st reflect.Type) {
+			for i := 0; i < st.NumField(); i++ {
+				f := st.Field(i)
+				parts := strings.Split(f.Tag.Get(tag), ",")
+				name := parts[0]
+				inline := len(parts) > 1 && parts[1] == "inline"
+				if (f.Anonymous && name == "") || inline {
+					ft := f.Type
+					for ft.Kind() == reflect.Ptr {
+						ft = ft.Elem()
+					}
+					if ft.Kind() == reflect.Struct {
+						add(ft)
+						continue
+					}
+				}
+				if name == "-" || !f.IsExported() {
+					continue
+				}
+				if name == "" {
+					if tag == "json" {
+						name = f.Name // encoding/json matches case-insensitively
+					} else {
+						name = strings.ToLower(f.Name)
+					}
+				}
+				n.Keys[name] = walk(f.Type, tag, seen)
+			}
+		}
+		add(t)
+		return n
+	case reflect.Slice, reflect.Array:
+		if it := walk(t.Elem(), tag, seen); it != nil {
+			return &node{Items: it}
+		}
+		return nil
+	case reflect.Map, reflect.Interface:
+		return &node{Open: true}
+	}
+	return nil
+}
+
+func TestDumpSchema(t *testing.T) {
+	types := []MiddlewareType{AccessMiddleware, BasicAuthMiddleware, BasicAuth, JWTAuthMiddleware, JWTAuth,
+		LDAPAuthMiddleware, LDAPAuth, OIDC, accessPolicy, addPrefix, rateLimit, rewriteRegex, forwardAuth,
+		httpCache, redirectScheme, redirectRegex, redirectHost, redirect, bodyLimit, userAgentBlock, accessLog,
+		responseHeaders, requestHeaders, errorInterceptor, geoBlock, stripQuery, compress}
+	rules := map[string]*node{}
+	for _, mt := range types {
+		rs := ruleStruct(mt)
+		if rs == nil {
+			t.Fatalf("no rule struct for %s", mt)
+		}
+		rules[string(mt)] = walk(reflect.TypeOf(rs), "json", map[reflect.Type]bool{})
+	}
+	names := make([]string, 0, len(rules))
+	for k := range rules {
+		names = append(names, k)
+	}
+	sort.Strings(names)
+	out := map[string]any{
+		"gatewayVersion": os.Getenv("GOMA_VERSION"),
+		"route":       walk(reflect.TypeOf(Route{}), "yaml", map[reflect.Type]bool{}),
+		"config":      walk(reflect.TypeOf(GatewayConfig{}), "yaml", map[reflect.Type]bool{}),
+		"middleware":  walk(reflect.TypeOf(Middleware{}), "yaml", map[reflect.Type]bool{}),
+		"rules":       rules,
+		"types":       names,
+	}
+	b, _ := json.MarshalIndent(out, "", "  ")
+	if err := os.WriteFile(os.Getenv("SCHEMA_OUT"), append(b, '\n'), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}

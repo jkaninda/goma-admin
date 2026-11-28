@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/jkaninda/goma-admin/internal/dto"
+	"github.com/jkaninda/goma-admin/internal/gomaconfig"
 	"github.com/jkaninda/goma-admin/internal/models"
 	"github.com/jkaninda/goma-admin/internal/repository"
 	"github.com/jkaninda/logger"
@@ -14,20 +15,22 @@ import (
 )
 
 type RouteService struct {
-	repo         *repository.RouteRepository
-	instanceRepo *repository.InstanceRepository
-	writer       *ProviderWriter
-	eventBus     *EventBus
-	audit        *AuditService
+	repo           *repository.RouteRepository
+	middlewareRepo *repository.MiddlewareRepository
+	instanceRepo   *repository.InstanceRepository
+	writer         *ProviderWriter
+	eventBus       *EventBus
+	audit          *AuditService
 }
 
 func NewRouteService(db *gorm.DB, writer *ProviderWriter, eventBus *EventBus, audit *AuditService) *RouteService {
 	return &RouteService{
-		repo:         repository.NewRouteRepository(db),
-		instanceRepo: repository.NewInstanceRepository(db),
-		writer:       writer,
-		eventBus:     eventBus,
-		audit:        audit,
+		repo:           repository.NewRouteRepository(db),
+		middlewareRepo: repository.NewMiddlewareRepository(db),
+		instanceRepo:   repository.NewInstanceRepository(db),
+		writer:         writer,
+		eventBus:       eventBus,
+		audit:          audit,
 	}
 }
 
@@ -54,14 +57,15 @@ func (s RouteService) Create(c *okapi.Context, input *dto.CreateRouteRq) error {
 		return c.AbortBadRequest("Cannot add routes to a built-in instance")
 	}
 
-	if validationErrs := ValidateRouteConfig(c.Context(), input.Body.Name, input.Body.Config, instanceID, s.repo, nil); len(validationErrs) > 0 {
+	config := input.Body.Config
+	if validationErrs := ValidateRouteConfig(c.Context(), input.Body.Name, config, instanceID, s.repo, s.middlewareRepo, nil); len(validationErrs) > 0 {
 		return c.AbortBadRequest(strings.Join(validationErrs, "; "), fmt.Errorf("validation failed"))
 	}
 
 	route := &models.Route{
 		InstanceID: instanceID,
 		Name:       input.Body.Name,
-		Config:     input.Body.Config,
+		Config:     config,
 	}
 
 	if err := s.repo.Create(c.Context(), route); err != nil {
@@ -95,13 +99,14 @@ func (s RouteService) Update(c *okapi.Context, input *dto.UpdateRouteRq) error {
 	}
 
 	existingID := route.ID
-	if validationErrs := ValidateRouteConfig(c.Context(), input.Body.Name, input.Body.Config, route.InstanceID, s.repo, &existingID); len(validationErrs) > 0 {
+	config := input.Body.Config
+	if validationErrs := ValidateRouteConfig(c.Context(), input.Body.Name, config, route.InstanceID, s.repo, s.middlewareRepo, &existingID); len(validationErrs) > 0 {
 		return c.AbortBadRequest(strings.Join(validationErrs, "; "), fmt.Errorf("validation failed"))
 	}
 
 	before := routeSnapshot(route)
 	route.Name = input.Body.Name
-	route.Config = input.Body.Config
+	route.Config = config
 
 	if err := s.repo.Update(c.Context(), route); err != nil {
 		return c.AbortInternalServerError("Internal Server Error", err)
@@ -187,4 +192,28 @@ func (s RouteService) FindByPath(c *okapi.Context, input *dto.FindRouteByPathRq)
 		return c.AbortInternalServerError("Internal Server Error", err)
 	}
 	return c.OK(routes)
+}
+
+// Validate checks a route as Create/Update would, without saving it.
+func (s RouteService) Validate(c *okapi.Context, input *dto.ValidateRouteRq) error {
+	instanceID, err := RequireInstanceID(c)
+	if err != nil {
+		return c.AbortBadRequest("Instance selection required", err)
+	}
+	config := models.JSONB(input.Body.Config)
+	issues := gomaconfig.ValidateRoute(config)
+	if name := strings.TrimSpace(input.Body.Name); len(name) < 2 || len(input.Body.Name) > 255 {
+		issues = append(issues, gomaconfig.Issue{Severity: gomaconfig.SeverityError, Path: "name", Message: "must be between 2 and 255 characters"})
+	}
+	if defined, err := definedMiddlewares(c.Context(), s.middlewareRepo, instanceID); err == nil {
+		issues = append(issues, gomaconfig.ValidateRefs(config, defined)...)
+	}
+	var existing *uint
+	if input.Body.ID != 0 {
+		existing = &input.Body.ID
+	}
+	for _, msg := range routeConflicts(c.Context(), config, instanceID, s.repo, existing) {
+		issues = append(issues, gomaconfig.Issue{Severity: gomaconfig.SeverityError, Message: msg})
+	}
+	return c.OK(validationResult(issues))
 }

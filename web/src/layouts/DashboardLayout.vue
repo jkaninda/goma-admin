@@ -396,11 +396,13 @@ import { ref, computed, onMounted, onUnmounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
 import { useInstanceStore } from '@/stores/instance'
+import { useEventsStore } from '@/stores/events'
 import axios from 'axios'
 
 const router = useRouter()
 const authStore = useAuthStore()
 const instanceStore = useInstanceStore()
+const eventsStore = useEventsStore()
 
 // Sidebar state
 const sidebarCollapsed = ref(localStorage.getItem('goma_sidebar_collapsed') === 'true')
@@ -481,6 +483,8 @@ onMounted(() => {
   document.addEventListener('click', handleClickOutside)
   window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', handleSystemThemeChange)
   instanceStore.fetchInstances()
+  // One config event stream for every page: live views and reload-failure toasts.
+  eventsStore.connect()
   axios.get('/info').then(res => {
     appVersion.value = res.data?.version || ''
     commitId.value = res.data?.commit_id || ''
@@ -488,6 +492,7 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  eventsStore.disconnect()
   document.removeEventListener('click', handleClickOutside)
   window.matchMedia('(prefers-color-scheme: dark)').removeEventListener('change', handleSystemThemeChange)
 })

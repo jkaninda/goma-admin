@@ -4,7 +4,8 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/jkaninda/goma-admin/internal/crypto"
+	"strings"
+
 	"github.com/jkaninda/goma-admin/internal/dto"
 	"github.com/jkaninda/goma-admin/internal/models"
 	"github.com/jkaninda/goma-admin/internal/repository"
@@ -40,7 +41,7 @@ func (s InstanceService) Create(c *okapi.Context, input *dto.CreateInstanceRq) e
 		Endpoint:         input.Body.Endpoint,
 		MetricsEndpoint:  input.Body.MetricsEndpoint,
 		MetricsAuthType:  input.Body.MetricsAuthType,
-		MetricsAuthValue: encryptSecret(input.Body.MetricsAuthValue),
+		MetricsAuthValue: input.Body.MetricsAuthValue,
 		HealthEndpoint:   input.Body.HealthEndpoint,
 		Version:          input.Body.Version,
 		Region:           input.Body.Region,
@@ -60,6 +61,17 @@ func (s InstanceService) Create(c *okapi.Context, input *dto.CreateInstanceRq) e
 	}
 	if input.Body.IncludeDockerRoutes != nil {
 		instance.IncludeDockerRoutes = *input.Body.IncludeDockerRoutes
+	}
+	applyGatewayIntegration(instance, gatewayIntegration{
+		ReloadEnabled: input.Body.ReloadEnabled, ReloadURL: input.Body.ReloadURL,
+		ReloadToken: input.Body.ReloadToken, ClearReloadToken: input.Body.ClearReloadToken,
+		RouteHealthEnabled: input.Body.RouteHealthEnabled, RouteHealthEndpoint: input.Body.RouteHealthEndpoint,
+		AnalyticsEnabled: input.Body.AnalyticsEnabled, AnalyticsRedisURL: input.Body.AnalyticsRedisURL,
+		ClearAnalyticsRedis: input.Body.ClearAnalyticsRedis, AnalyticsStream: input.Body.AnalyticsStream,
+		AnalyticsGatewayID: input.Body.AnalyticsGatewayID,
+	})
+	if msg := validateGatewayIntegration(instance); msg != "" {
+		return c.AbortBadRequest(msg)
 	}
 
 	if err := s.repo.Create(c.Context(), instance); err != nil {
@@ -104,7 +116,7 @@ func (s InstanceService) Update(c *okapi.Context, input *dto.UpdateInstanceRq) e
 	if input.Body.MetricsAuthType == "" {
 		existing.MetricsAuthValue = ""
 	} else if input.Body.MetricsAuthValue != "" {
-		existing.MetricsAuthValue = encryptSecret(input.Body.MetricsAuthValue)
+		existing.MetricsAuthValue = input.Body.MetricsAuthValue
 	}
 	existing.HealthEndpoint = input.Body.HealthEndpoint
 	existing.Version = input.Body.Version
@@ -124,10 +136,22 @@ func (s InstanceService) Update(c *okapi.Context, input *dto.UpdateInstanceRq) e
 	if input.Body.IncludeDockerRoutes != nil {
 		existing.IncludeDockerRoutes = *input.Body.IncludeDockerRoutes
 	}
+	applyGatewayIntegration(existing, gatewayIntegration{
+		ReloadEnabled: input.Body.ReloadEnabled, ReloadURL: input.Body.ReloadURL,
+		ReloadToken: input.Body.ReloadToken, ClearReloadToken: input.Body.ClearReloadToken,
+		RouteHealthEnabled: input.Body.RouteHealthEnabled, RouteHealthEndpoint: input.Body.RouteHealthEndpoint,
+		AnalyticsEnabled: input.Body.AnalyticsEnabled, AnalyticsRedisURL: input.Body.AnalyticsRedisURL,
+		ClearAnalyticsRedis: input.Body.ClearAnalyticsRedis, AnalyticsStream: input.Body.AnalyticsStream,
+		AnalyticsGatewayID: input.Body.AnalyticsGatewayID,
+	})
+	if msg := validateGatewayIntegration(existing); msg != "" {
+		return c.AbortBadRequest(msg)
+	}
 
 	if err := s.repo.Update(c.Request().Context(), existing); err != nil {
 		return c.AbortInternalServerError("Internal Server Error", err)
 	}
+	existing.RefreshComputed()
 
 	// Handle rename: remove old directory, write new one
 	if s.writer != nil && oldName != existing.Name {
@@ -226,16 +250,64 @@ func (s InstanceService) GetHealthy(c *okapi.Context) error {
 	return c.OK(instances)
 }
 
-// encryptSecret encrypts a plaintext secret for storage.
-// Returns the original value if empty or if encryption fails (logged).
-func encryptSecret(plaintext string) string {
-	if plaintext == "" {
-		return ""
+// gatewayIntegration carries the reload, route health and analytics settings
+// shared by the create and update requests.
+type gatewayIntegration struct {
+	ReloadEnabled       *bool
+	ReloadURL           string
+	ReloadToken         string
+	ClearReloadToken    bool
+	RouteHealthEnabled  *bool
+	RouteHealthEndpoint string
+	AnalyticsEnabled    *bool
+	AnalyticsRedisURL   string
+	ClearAnalyticsRedis bool
+	AnalyticsStream     string
+	AnalyticsGatewayID  string
+}
+
+// applyGatewayIntegration sets the settings on an instance. Empty secrets keep
+// the stored value; the Clear flags remove it.
+func applyGatewayIntegration(inst *models.Instance, in gatewayIntegration) {
+	if in.ReloadEnabled != nil {
+		inst.ReloadEnabled = *in.ReloadEnabled
 	}
-	encrypted, err := crypto.Encrypt(plaintext)
-	if err != nil {
-		logger.Error("Failed to encrypt secret", "error", err)
-		return plaintext
+	inst.ReloadURL = strings.TrimSpace(in.ReloadURL)
+	switch {
+	case in.ClearReloadToken:
+		inst.ReloadToken = ""
+	case in.ReloadToken != "":
+		inst.ReloadToken = in.ReloadToken
 	}
-	return encrypted
+	if in.RouteHealthEnabled != nil {
+		inst.RouteHealthEnabled = *in.RouteHealthEnabled
+	}
+	inst.RouteHealthEndpoint = strings.TrimSpace(in.RouteHealthEndpoint)
+	if in.AnalyticsEnabled != nil {
+		inst.AnalyticsEnabled = *in.AnalyticsEnabled
+	}
+	switch {
+	case in.ClearAnalyticsRedis:
+		inst.AnalyticsRedisURL = ""
+	case in.AnalyticsRedisURL != "":
+		inst.AnalyticsRedisURL = strings.TrimSpace(in.AnalyticsRedisURL)
+	}
+	inst.AnalyticsStream = strings.TrimSpace(in.AnalyticsStream)
+	inst.AnalyticsGatewayID = strings.TrimSpace(in.AnalyticsGatewayID)
+}
+
+// validateGatewayIntegration returns why the settings cannot work, or "".
+func validateGatewayIntegration(inst *models.Instance) string {
+	if inst.ReloadEnabled {
+		if inst.ReloadToken == "" {
+			return "reloadToken is required when reload is enabled (the gateway registers its reload endpoint only with a token)"
+		}
+		if _, err := reloadURL(inst); err != nil {
+			return err.Error()
+		}
+	}
+	if inst.AnalyticsEnabled && inst.AnalyticsRedisURL == "" {
+		return "analyticsRedisUrl is required when analytics is enabled"
+	}
+	return ""
 }
